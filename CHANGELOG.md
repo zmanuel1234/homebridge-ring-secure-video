@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.1 - 2026-11-29
+
+No change to how the plugin works.
+
+- npm's description of the plugin is worded like the author's other plugins.
+- Development only: the tests are TypeScript and run against the sources; the local test Homebridge no longer keeps the Homebridge UI's login file; three leftovers of Homebridge's plugin template are gone.
+
 ## 1.5.0 - 2026-11-28
 
 No change to how the plugin works: the compiled code is byte-for-byte the same as 1.4.0's.
