@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.2 - 2026-12-08
+
+- **Fix:** after a start where Ring couldn't be reached at first, an accessory whose state didn't change once Ring was reached (the Ring Session Refreshed sensor, say) no longer stays "No Response" in the Home app until its state changes or Homebridge restarts.
+- The lockfile uses @homebridge/plugin-ui-utils 2.3.1 and cross-spawn 7.1.2 (the requirements in package.json are unchanged).
+- Development only: newer homebridge, oxlint, oxlint-tsgolint, minimatch and setup-node; until a package has a stable version, npm's `latest` follows its newest pre-release (publish.yml, shared with the author's other plugins).
+
 ## 1.5.1 - 2026-11-29
 
 No change to how the plugin works.
