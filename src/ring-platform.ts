@@ -491,6 +491,11 @@ function markResponding(accessory: PlatformAccessory) {
     for (const characteristic of service.characteristics) {
       characteristic.removeOnGet()
       characteristic.removeOnSet()
+      // HAP-NodeJS keeps answering a read that failed meanwhile with its error until a value
+      // is set, so a value that doesn't change (the Session Refreshed sensor's, say) would
+      // keep showing No Response. Cleared here rather than with updateValue, which would send
+      // a doorbell's ProgrammableSwitchEvent as a press.
+      characteristic.statusCode = hap.HAPStatus.SUCCESS
     }
   }
 }
