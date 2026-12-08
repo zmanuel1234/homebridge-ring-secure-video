@@ -12,6 +12,7 @@ import {
   isPermanentRingError,
   RingPlatform,
 } from '../src/ring-platform.js'
+import { getSessionRefreshSensorUuid } from '../src/session-refresh-sensor.js'
 import { config as settings, fake, internals, serviceOf } from './helpers.js'
 
 setHap(hapNodejs)
@@ -74,7 +75,10 @@ function fakeLocation(name: string, getDevices: () => Promise<unknown[]>) {
 function platformWith(
   locations: object[],
   cached: PlatformAccessory[] = [],
-  { getLocations }: { getLocations?: () => Promise<object[]> } = {},
+  {
+    getLocations,
+    config: extraConfig = {},
+  }: { getLocations?: () => Promise<object[]>; config?: Record<string, unknown> } = {},
 ) {
   const events: Record<string, () => void> = {},
     log = {
@@ -118,7 +122,12 @@ function platformWith(
 
   const platform = new TestPlatform(
     fake<Logging>(log),
-    fake<ConstructorParameters<typeof RingPlatform>[1]>({ platform: 'Ring Secure Video', refreshToken: 'token', disableLogs: true }),
+    fake<ConstructorParameters<typeof RingPlatform>[1]>({
+      platform: 'Ring Secure Video',
+      refreshToken: 'token',
+      disableLogs: true,
+      ...extraConfig,
+    }),
     api,
   )
   for (const accessory of cached) platform.configureAccessory(fake<HomebridgeAccessory>(accessory))
@@ -406,6 +415,42 @@ test('with no answer from Ring at all (no network), cached accessories show No R
   pending.answer([fakeLocation('Home', async () => [contactSensor('good', 'Door', location)])])
   await connecting
   assert.equal(await state(), hapNodejs.Characteristic.ContactSensorState.CONTACT_DETECTED)
+})
+
+test('an accessory whose value did not change answers again once Ring is reached', async (t) => {
+  // The Session Refreshed sensor only sends a value that changed: a read that failed while
+  // Ring couldn't be reached must not leave it showing No Response.
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const location = fakeRingLocation(),
+    cached = new PlatformAccessory(
+      'Ring Session Refreshed',
+      getSessionRefreshSensorUuid('ring-secure-video'),
+    )
+  cached.addService(hapNodejs.Service.ContactSensor)
+  const state = () =>
+    serviceOf(cached._associatedHAPAccessory, hapNodejs.Service.ContactSensor)
+      .getCharacteristic(hapNodejs.Characteristic.ContactSensorState)
+      .handleGetRequest()
+  const pending: { answer?: (locations: object[]) => void } = {}
+  const { platform } = platformWith([], [cached], {
+    getLocations: () => new Promise((resolve) => (pending.answer = resolve)),
+    config: { automaticSessionRefresh: true, sessionRefreshSensor: true },
+  })
+
+  const connecting = platform.connectWithRetry()
+  t.mock.timers.tick(CONNECT_GRACE_MS)
+  await assert.rejects(state, noResponse)
+
+  // Without sending HomeKit an event for it (a doorbell's would be a press).
+  const changes: unknown[] = []
+  serviceOf(cached._associatedHAPAccessory, hapNodejs.Service.ContactSensor)
+    .getCharacteristic(hapNodejs.Characteristic.ContactSensorState)
+    .on(hapNodejs.CharacteristicEventTypes.CHANGE, (change) => changes.push(change))
+  assert.ok(pending.answer)
+  pending.answer([fakeLocation('Home', async () => [contactSensor('good', 'Door', location)])])
+  await connecting
+  assert.equal(await state(), hapNodejs.Characteristic.ContactSensorState.CONTACT_DETECTED)
+  assert.deepEqual(changes, [])
 })
 
 test('a quick connection leaves cached accessories alone', async (t) => {
