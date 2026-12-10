@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The bundled FFmpeg download (ffmpeg-for-homebridge) now unpacks with tar 8.1.7 instead of 7.5.23, clearing GitHub's security alerts for tar. The plugin itself doesn't use tar; FFmpeg still downloads and runs as before.
+
 ## 1.5.2 - 2026-12-08
 
 - **Fix:** after a start where Ring couldn't be reached at first, an accessory whose state didn't change once Ring was reached (the Ring Session Refreshed sensor, say) no longer stays "No Response" in the Home app until its state changes or Homebridge restarts.
