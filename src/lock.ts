@@ -28,6 +28,7 @@ function getCurrentState({ locked }: RingDeviceData) {
 export class Lock extends BaseDeviceAccessory {
   private targetState?: number
   private targetTimer?: ReturnType<typeof setTimeout>
+  private targetRequestId = 0
   private showTarget?: (value: number) => void
 
   public readonly device
@@ -89,6 +90,7 @@ export class Lock extends BaseDeviceAccessory {
       command = state === State.SECURED ? 'lock' : 'unlock'
 
     this.clearTargetState()
+    const requestId = ++this.targetRequestId
     if (state !== getCurrentState(this.device.data)) {
       this.targetState = state
       // If Ring never reports a new state (the command was lost, or the lock ignored it), the
@@ -102,7 +104,16 @@ export class Lock extends BaseDeviceAccessory {
       this.targetTimer.unref?.()
     }
 
-    return this.device.sendCommand(`lock.${command}`)
+    // A command that couldn't be sent to the Ring hub (ring-client-api 15 reports it,
+    // dgreif/ring#1938) shows the lock's state again at once instead of after the timeout,
+    // unless a newer request was made meanwhile
+    return this.device.sendCommand(`lock.${command}`).catch((error: unknown) => {
+      if (requestId === this.targetRequestId) {
+        this.clearTargetState()
+        this.showTarget?.(this.getTargetState(this.device.data))
+      }
+      throw error
+    })
   }
 
   private clearTargetState() {

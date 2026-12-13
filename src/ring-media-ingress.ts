@@ -61,7 +61,14 @@ function clonePacket(packet: RtpPacket) {
   // Consumers alter SSRC/payload type. Serializing is intentionally the
   // isolation boundary: no HomeKit consumer may mutate Ring's RTP packet or a
   // sibling consumer's view of it.
-  return RtpPacket.deSerialize(packet.serialize())
+  // werift 0.29 checks padding and extensions more strictly and throws on a packet it
+  // can't write or read back; such a packet is dropped (undefined) rather than thrown
+  // inside an rxjs subscriber.
+  try {
+    return RtpPacket.deSerialize(packet.serialize())
+  } catch {
+    return undefined
+  }
 }
 
 function cleanSdp(sdp: string, includeVideo: boolean) {
@@ -197,7 +204,11 @@ export class RingMediaIngress {
       let released = false
       return {
         session,
-        subscribeVideo: (handler) => session.onVideoRtp.subscribe((packet) => handler(clonePacket(packet))),
+        subscribeVideo: (handler) =>
+          session.onVideoRtp.subscribe((packet) => {
+            const copy = clonePacket(packet)
+            if (copy) handler(copy)
+          }),
         createTranscoder: (options) => this.createTranscoder(session, options),
         release: () => {
           if (released) return

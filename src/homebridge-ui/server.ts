@@ -4,8 +4,8 @@ import {
   RequestError,
 } from '@homebridge/plugin-ui-utils'
 
-import { InvalidAuthResponseError, RingRestClient } from 'ring-client-api/rest-client'
-import { ringLoginIdentity } from '../config.js'
+import type { RingRestClient } from 'ring-client-api/rest-client'
+import { loginClient, tokenErrorMessage } from './login.js'
 
 interface LoginRequest {
   email: string
@@ -44,11 +44,7 @@ class PluginUiServer extends HomebridgePluginUiServer {
 
   generateCode = async ({ email, password }: LoginRequest) => {
     try {
-      this.restClient = new RingRestClient({
-        email,
-        password,
-        ...ringLoginIdentity(this.homebridgeStoragePath),
-      })
+      this.restClient = loginClient<RingRestClient>(undefined, { email, password }, this.homebridgeStoragePath)
 
       const { refresh_token } = await this.restClient.getCurrentAuth()
 
@@ -69,31 +65,15 @@ class PluginUiServer extends HomebridgePluginUiServer {
 
   generateToken = async ({ email, password, code }: TokenRequest) => {
     try {
-      // use the existing restClient to avoid sending a token again; if the settings page's
-      // server restarted since the code was sent, sign in as the same device as before
-      this.restClient =
-        this.restClient ||
-        new RingRestClient({
-          email,
-          password,
-          ...ringLoginIdentity(this.homebridgeStoragePath),
-        })
+      // use the existing restClient to avoid sending a code again
+      this.restClient = loginClient<RingRestClient>(this.restClient, { email, password }, this.homebridgeStoragePath)
 
       const authResponse = await this.restClient.getAuth(code)
 
       return { refreshToken: authResponse.refresh_token }
     } catch (e) {
-      // Ring accepted the code but its answer had no refresh token: the code isn't the problem
-      if (e instanceof InvalidAuthResponseError) {
-        console.error(`Failed to get a Ring refresh token: ${e.message}`)
-        throw new RequestError(e.message, e)
-      }
-
-      // Usually a wrong or expired code, but Ring's reason (e.g. an error page, or an answer
-      // without a refresh token) is shown too
-      const reason = getErrorMessage(e)
-      console.error(`Failed to get a Ring refresh token with the 2fa code: ${reason}`)
-      throw new RequestError(`Please check the code and try again (${reason})`, e)
+      console.error(`Failed to get a Ring refresh token with the 2fa code: ${getErrorMessage(e)}`)
+      throw new RequestError(tokenErrorMessage(e), e)
     }
   }
 }
