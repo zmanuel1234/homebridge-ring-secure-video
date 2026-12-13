@@ -57,16 +57,30 @@ interface ActiveCall {
   releaseResource?: () => void
 }
 
-function clonePacket(packet: RtpPacket) {
+/**
+ * werift 0.29 checks padding and extensions more strictly and throws on a packet it can't
+ * write or read back. Such a packet is dropped (undefined) rather than thrown inside an rxjs
+ * subscriber; a packet werift has already read should never be one.
+ */
+export function serializePacket(packet: RtpPacket) {
+  try {
+    return packet.serialize()
+  } catch (e) {
+    logDebug(`Dropped a Ring RTP packet werift could not write: ${(e as Error).message}`)
+    return undefined
+  }
+}
+
+export function clonePacket(packet: RtpPacket) {
   // Consumers alter SSRC/payload type. Serializing is intentionally the
   // isolation boundary: no HomeKit consumer may mutate Ring's RTP packet or a
   // sibling consumer's view of it.
-  // werift 0.29 checks padding and extensions more strictly and throws on a packet it
-  // can't write or read back; such a packet is dropped (undefined) rather than thrown
-  // inside an rxjs subscriber.
+  const raw = serializePacket(packet)
+  if (!raw) return undefined
   try {
-    return RtpPacket.deSerialize(packet.serialize())
-  } catch {
+    return RtpPacket.deSerialize(raw)
+  } catch (e) {
+    logDebug(`Dropped a Ring RTP packet werift could not read back: ${(e as Error).message}`)
     return undefined
   }
 }
@@ -351,11 +365,13 @@ export class RingMediaIngress {
         .replace(/m=video \d+/, `m=video ${videoPort}`)
 
       subscriptions.add(session.onAudioRtp.subscribe((packet) => {
-        audioSplitter.send(packet.serialize(), { port: audioPort }).catch(logError)
+        const raw = serializePacket(packet)
+        if (raw) audioSplitter.send(raw, { port: audioPort }).catch(logError)
       }))
       if (videoSplitter) {
         subscriptions.add(session.onVideoRtp.subscribe((packet) => {
-          videoSplitter.send(packet.serialize(), { port: videoPort }).catch(logError)
+          const raw = serializePacket(packet)
+          if (raw) videoSplitter.send(raw, { port: videoPort }).catch(logError)
         }))
       }
 

@@ -4,7 +4,7 @@ import {
   RequestError,
 } from '@homebridge/plugin-ui-utils'
 
-import type { RingRestClient } from 'ring-client-api/rest-client'
+import { RingRestClient } from 'ring-client-api/rest-client'
 import { loginClient, tokenErrorMessage } from './login.js'
 
 interface LoginRequest {
@@ -17,6 +17,9 @@ interface TokenRequest {
   password: string
   code: string
 }
+
+const newRingClient = (options: ConstructorParameters<typeof RingRestClient>[0]) =>
+  new RingRestClient(options)
 
 function getErrorMessage(error: unknown) {
   if (error instanceof Error) {
@@ -44,7 +47,7 @@ class PluginUiServer extends HomebridgePluginUiServer {
 
   generateCode = async ({ email, password }: LoginRequest) => {
     try {
-      this.restClient = loginClient<RingRestClient>(undefined, { email, password }, this.homebridgeStoragePath)
+      this.restClient = loginClient(undefined, { email, password }, this.homebridgeStoragePath, newRingClient)
 
       const { refresh_token } = await this.restClient.getCurrentAuth()
 
@@ -66,7 +69,7 @@ class PluginUiServer extends HomebridgePluginUiServer {
   generateToken = async ({ email, password, code }: TokenRequest) => {
     try {
       // use the existing restClient to avoid sending a code again
-      this.restClient = loginClient<RingRestClient>(this.restClient, { email, password }, this.homebridgeStoragePath)
+      this.restClient = loginClient(this.restClient, { email, password }, this.homebridgeStoragePath, newRingClient)
 
       const authResponse = await this.restClient.getAuth(code)
 

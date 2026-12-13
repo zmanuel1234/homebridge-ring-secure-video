@@ -1,4 +1,4 @@
-import { InvalidAuthResponseError, RingRestClient } from 'ring-client-api/rest-client'
+import { InvalidAuthResponseError, type RingRestClient } from 'ring-client-api/rest-client'
 import { ringLoginIdentity } from '../config.js'
 
 type RestClientOptions = ConstructorParameters<typeof RingRestClient>[0]
@@ -9,12 +9,11 @@ type RestClientOptions = ConstructorParameters<typeof RingRestClient>[0]
  * device to Ring, even if the settings page's server restarted between the two steps
  * (dgreif/ring#1941).
  */
-export function loginClient<Client = RingRestClient>(
+export function loginClient<Client>(
   existing: Client | undefined,
   { email, password }: { email: string; password: string },
   homebridgeStoragePath: string | undefined,
-  create: (options: RestClientOptions) => Client = (options) =>
-    new RingRestClient(options) as Client,
+  create: (options: RestClientOptions) => Client,
 ) {
   return (
     existing ??

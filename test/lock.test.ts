@@ -22,6 +22,8 @@ interface LockInternals {
 function fakeLock(locked: string | undefined) {
   const commands: string[] = []
   const lock = internals<LockInternals>(Object.create(Lock.prototype))
+  // Object.create skips the class fields the constructor would set
+  internals<{ targetRequestId: number }>(lock).targetRequestId = 0
   lock.device = {
     data: { locked },
     sendCommand: async (command: string) => {
@@ -139,7 +141,8 @@ test('a lock command Ring reports in time leaves no timeout behind', async (t) =
   assert.deepEqual(await read(), { current: 0, target: 0 })
 })
 
-test('a lock command that cannot be sent shows the lock again at once (dgreif/ring#1938)', async () => {
+test('a lock command that cannot be sent shows the lock again at once (dgreif/ring#1938)', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   let fail = true
   const { read, service, commands } = await lockAccessory('locked', () => fail)
   const target = service.getCharacteristic(Target)
@@ -170,4 +173,13 @@ test('a failed send of an older lock command leaves a newer pending one alone', 
   await assert.rejects(first, /lost/)
   assert.equal(lock.getTargetState({ locked: 'locked' }), Target.UNSECURED)
   clearTimeout(lock.targetTimer)
+})
+
+test('a failed send of the newest lock command clears its pending target', async () => {
+  const { lock } = fakeLock('locked')
+  internals<{ device: { sendCommand: () => Promise<void> } }>(lock).device.sendCommand = () =>
+    Promise.reject(new Error('lost'))
+  await assert.rejects(lock.setTargetState(Target.UNSECURED), /lost/)
+  assert.equal(lock.targetState, undefined)
+  assert.equal(lock.targetTimer, undefined)
 })
