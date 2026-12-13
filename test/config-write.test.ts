@@ -17,7 +17,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import type { API } from 'homebridge'
-import { getSystemId, updateHomebridgeConfig, writeFileAtomic } from '../src/config.js'
+import {
+  getSystemId,
+  ringLoginIdentity,
+  updateHomebridgeConfig,
+  writeFileAtomic,
+} from '../src/config.js'
 import { fake, internals } from './helpers.js'
 
 async function inTempDir(run: (dir: string) => Promise<void>) {
@@ -216,6 +221,21 @@ test('the Ring system id file is created once and then reused', async () => {
     const first = getSystemId(dir)
     assert.equal(getSystemId(dir), first)
     assert.deepEqual(await readdir(dir), ['.ring.json'])
+  })
+})
+
+test("the settings page's sign-in is the same device to Ring in both of its steps", async () => {
+  await inTempDir(async (dir) => {
+    // the 2FA code is asked for with one server, entered with a restarted one
+    const asking = ringLoginIdentity(dir),
+      entering = ringLoginIdentity(dir)
+    assert.deepEqual(entering, asking)
+    assert.equal(asking.systemId, getSystemId(dir))
+    assert.equal(asking.controlCenterDisplayName, 'homebridge-ring-secure-video')
+  })
+  assert.deepEqual(ringLoginIdentity(undefined), {
+    controlCenterDisplayName: 'homebridge-ring-secure-video',
+    systemId: undefined,
   })
 })
 

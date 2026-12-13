@@ -45,7 +45,7 @@ This is an independent project, not a GitHub fork and not maintained by the auth
 
 - [`homebridge-ring`](https://github.com/dgreif/ring) by Dusty Greif: this plugin's accessory code
   started from homebridge-ring 14.3.0, and it uses
-  [`ring-client-api`](https://www.npmjs.com/package/ring-client-api) from npm (15.0.0-beta.0) as a
+  [`ring-client-api`](https://www.npmjs.com/package/ring-client-api) from npm (15.0.0) as a
   dependency.
 - [`homebridge-ring-hksv`](https://github.com/trinityhades/homebridge-ring-hksv) by trinityhades:
   this plugin continues from its version 15.0.2 (HKSV recording pipeline, Ring Intercom Video).

@@ -247,6 +247,19 @@ export function getSystemId(homebridgeStoragePath: string) {
   return systemId
 }
 
+/**
+ * How the settings page's Ring sign-in presents itself to Ring: under the plugin's name in
+ * Control Center, with the Ring system id kept in Homebridge's storage folder. Both steps of
+ * the sign-in (asking for a 2FA code, then entering it) use it, so the second step stays the
+ * same device to Ring even if the settings page's server restarted in between (dgreif/ring#1941).
+ */
+export function ringLoginIdentity(homebridgeStoragePath?: string) {
+  return {
+    controlCenterDisplayName,
+    systemId: homebridgeStoragePath ? getSystemId(homebridgeStoragePath) : undefined,
+  }
+}
+
 export function rotateSystemId(homebridgeStoragePath: string) {
   const filePath = join(homebridgeStoragePath, systemIdFileName),
     systemId = createSystemId(),

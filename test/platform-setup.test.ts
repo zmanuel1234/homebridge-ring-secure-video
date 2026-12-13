@@ -261,7 +261,7 @@ test('connecting is retried when Ring cannot be reached, with a fresh connection
 
 test('a sign-in Ring rejects during an outage is retried; shutting down stops retrying', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  // ring-client-api reports a Ring sign-in server outage as "Refresh token is not valid".
+  // ring-client-api before 15 reported a Ring sign-in server outage as "Refresh token is not valid".
   let failures = 1
   const outage = platformWith([], [], {
     getLocations: async () => {
@@ -287,6 +287,28 @@ test('a sign-in Ring rejects during an outage is retried; shutting down stops re
   t.mock.timers.tick(600_000)
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(down.calls.created, 1)
+})
+
+test('a token renewal Ring fails during an outage is retried, without asking to sign in again', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  // ring-client-api 15's error for a token renewal that failed other than with invalid_grant
+  let failures = 1
+  const outage = platformWith([], [], {
+    getLocations: async () => {
+      if (failures-- > 0) {
+        throw new Error(
+          'Failed to refresh Ring access token (HTTP 503). The existing refresh token has been kept.',
+        )
+      }
+      return []
+    },
+  })
+  await outage.platform.connectWithRetry()
+  const logged = String(outage.log.errors.at(-1))
+  assert.match(logged, /HTTP 503\)\. The existing refresh token has been kept\.\)\. Trying again in 30 s\.$/)
+  t.mock.timers.tick(30_000)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(outage.calls.created, 2)
 })
 
 test('a retry signs in with the newest token and does not force a new registration again', async (t) => {

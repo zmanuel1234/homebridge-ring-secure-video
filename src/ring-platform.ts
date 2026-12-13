@@ -432,9 +432,10 @@ export function describeError(error: unknown) {
 }
 
 /**
- * A Ring error that retrying can't fix. Only an outdated Node.js: ring-client-api reports a Ring
- * sign-in server outage (5xx, 429) as "Refresh token is not valid", the same as a revoked token,
- * so that is retried (every 10 minutes at most, a single request each time).
+ * A Ring error that retrying can't fix. Only an outdated Node.js. ring-client-api 15 reports a
+ * Ring sign-in server outage as "Failed to refresh Ring access token (HTTP 503)" and keeps the
+ * token; a token Ring rejects ends as "Refresh token is not valid", which older versions also
+ * reported for an outage. Both are retried (every 10 minutes at most, a single request each time).
  */
 export function isPermanentRingError(error: unknown) {
   return describeError(error).includes('too old to support')

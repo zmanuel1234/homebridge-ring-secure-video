@@ -1,7 +1,7 @@
 {
   "name": "homebridge-ring-secure-video",
   "displayName": "Ring Secure Video",
-  "version": "1.5.2",
+  "version": "1.6.0",
   "description": "Ring in HomeKit with HomeKit Secure Video recording: doorbells, cameras, alarm, sensors, locks and lights. One plugin that replaces homebridge-ring. Uses Ring's cloud.",
   "author": "Manuel Zamfir",
   "contributors": [
@@ -83,9 +83,9 @@
   "dependencies": {
     "@homebridge/camera-utils": "^3.0.0",
     "@homebridge/plugin-ui-utils": "^2.3.0",
-    "ring-client-api": "15.0.0-beta.0",
+    "ring-client-api": "15.0.0",
     "rxjs": "^7.8.2",
-    "werift": "0.26.0"
+    "werift": "0.29.3"
   },
   "devDependencies": {
     "@types/node": "^22.20.5",
