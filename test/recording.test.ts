@@ -255,6 +255,31 @@ test('uses available recording capacity without allowing a second encoder per ca
   secondA.release()
 })
 
+test("live view gets copies of Ring's video packets, and none for a packet werift can't write", async () => {
+  const { RtpHeader, RtpPacket } = await import('werift')
+  const session = fakeSession()
+  const ingress = new RingMediaIngress(liveCallCamera('live camera', async () => fake<StreamingSession>(session)))
+  const lease = await ingress.acquire('test')
+  const received: InstanceType<typeof RtpPacket>[] = []
+  const subscription = lease.subscribeVideo((packet) => received.push(packet))
+  const header = () => new RtpHeader({ payloadType: 99, sequenceNumber: 1, timestamp: 1, ssrc: 42 })
+
+  const bad = new RtpPacket(header(), Buffer.from('bad'))
+  bad.header.padding = true
+  bad.header.paddingSize = 0
+  const good = new RtpPacket(header(), Buffer.from('good'))
+  ;(session.onVideoRtp as Subject<unknown>).next(bad)
+  ;(session.onVideoRtp as Subject<unknown>).next(good)
+
+  assert.equal(received.length, 1, 'the bad packet is dropped, the next one still arrives')
+  assert.notEqual(received[0], good, 'a copy, not Ring’s packet')
+  assert.equal(received[0].payload.toString(), 'good')
+  subscription.unsubscribe()
+  lease.release()
+  // no 5 s idle grace left running after the test
+  ingress.shutdown()
+})
+
 test('cancels unanswered or disposed Ring media ingress startup', async () => {
   const earlySession = fakeSession()
   const ingress = new RingMediaIngress(liveCallCamera('test camera', async () => earlySession))

@@ -57,6 +57,21 @@ interface ActiveCall {
   releaseResource?: () => void
 }
 
+/** Dropped packets in this process, for all cameras. */
+let droppedPackets = 0
+
+/** Logs the first dropped packet and then every 1000th, so a bad stream can't flood the log. */
+function logDroppedPacket(what: string, error: unknown) {
+  if (droppedPackets++ % 1000 !== 0) return
+  let reason = 'unknown error'
+  try {
+    reason = error instanceof Error && error.message ? error.message : String(error)
+  } catch {
+    // a value without a usable toString; the log line must not throw
+  }
+  logDebug(`Dropped a Ring RTP packet werift could not ${what} (${droppedPackets} so far): ${reason}`)
+}
+
 /**
  * werift 0.29 checks padding and extensions more strictly and throws on a packet it can't
  * write or read back. Such a packet is dropped (undefined) rather than thrown inside an rxjs
@@ -66,7 +81,7 @@ export function serializePacket(packet: RtpPacket) {
   try {
     return packet.serialize()
   } catch (e) {
-    logDebug(`Dropped a Ring RTP packet werift could not write: ${(e as Error).message}`)
+    logDroppedPacket('write', e)
     return undefined
   }
 }
@@ -80,7 +95,7 @@ export function clonePacket(packet: RtpPacket) {
   try {
     return RtpPacket.deSerialize(raw)
   } catch (e) {
-    logDebug(`Dropped a Ring RTP packet werift could not read back: ${(e as Error).message}`)
+    logDroppedPacket('read back', e)
     return undefined
   }
 }

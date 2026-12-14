@@ -153,7 +153,7 @@ test('a lock command that cannot be sent shows the lock again at once (dgreif/ri
   assert.deepEqual(await read(), { current: 1, target: 1 }, 'locked, not "Unlocking…" for 30 s')
   assert.equal(target.value, 1, 'HomeKit is told')
 
-  // a failed send doesn't undo a newer request that is still waiting for Ring
+  // a later send that works shows Unlocking… as usual
   fail = false
   await target.handleSetRequest(Target.UNSECURED)
   assert.deepEqual(await read(), { current: 1, target: 0 }, 'unlocking…')
