@@ -103,8 +103,8 @@ function createIntercomVideoProxy(device: RingIntercom): IntercomVideoProxy {
 }
 
 /**
- * How long a ring's HomeKit event waits for the frame taken from the call (usually 2 to 4 s),
- * so the notification shows the visitor; after that it goes without one.
+ * How long a ring's HomeKit event waits for the frame taken from the call (a few seconds), so
+ * the notification shows the visitor; after that it goes with a "Someone Rang" image instead.
  */
 export const RING_SNAPSHOT_WAIT_MS = 6000
 

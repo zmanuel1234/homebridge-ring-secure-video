@@ -71,7 +71,14 @@ const mediaDirectory = path.join(fileURLToPath(new URL('.', import.meta.url)), '
   readFileAsync = promisify(readFile),
   cameraOfflinePath = path.join(mediaDirectory, 'camera-offline.jpg'),
   snapshotsBlockedPath = path.join(mediaDirectory, 'snapshots-blocked.jpg'),
-  noStreamSnapshotYetPath = path.join(mediaDirectory, 'snapshot-after-ring.jpg')
+  noStreamSnapshotYetPath = path.join(mediaDirectory, 'snapshot-after-ring.jpg'),
+  noFrameOfThisRingPath = path.join(mediaDirectory, 'snapshot-rang.jpg')
+
+/**
+ * After a ring, how long only a frame taken since the ring may be shown: HomeKit builds the
+ * ring's notification in that time, and an earlier visitor's frame must not look like this one.
+ */
+export const RING_FRAME_ONLY_MS = 60_000
 
 /**
  * A camera Ring has no snapshot for (Ring Intercom Video: Ring's snapshot API answers 404 for it,
@@ -959,21 +966,44 @@ export class CameraSource
   }
 
   private streamSnapshotPromise?: Promise<Buffer | undefined>
+  private lastRingAt = 0
+  private callHoldTimers?: Set<ReturnType<typeof setTimeout>>
 
   /**
    * For a camera with snapshots from its stream: takes one frame from its Ring call (the one
    * already open, as on a ring or a live view, else a new one) and keeps it as its snapshot.
-   * `holdCallMs` keeps the call open that long after the frame, for a recording that follows
-   * a ring. Never rejects; resolves with the frame, or undefined if none came.
+   * A capture already running is shared. `holdCallMs` keeps the call open that long after the
+   * frame (or the failed try), for a recording that follows a ring. Never rejects; resolves with
+   * the frame, or undefined if none came.
    */
   captureStreamSnapshot(reason: string, holdCallMs = 0): Promise<Buffer | undefined> {
-    this.streamSnapshotPromise ??= this.takeStreamSnapshot(reason, holdCallMs).finally(() => {
+    if (reason === 'ring') this.lastRingAt = Date.now()
+    this.streamSnapshotPromise ??= this.takeStreamSnapshot(reason).finally(() => {
       this.streamSnapshotPromise = undefined
     })
-    return this.streamSnapshotPromise
+    const capture = this.streamSnapshotPromise
+    if (holdCallMs > 0) void this.holdCall(reason, capture, holdCallMs)
+    return capture
   }
 
-  private async takeStreamSnapshot(reason: string, holdCallMs: number) {
+  /** Keeps the camera's Ring call open until `holdCallMs` after `capture` ends. */
+  private async holdCall(reason: string, capture: Promise<unknown>, holdCallMs: number) {
+    let lease: Awaited<ReturnType<RingMediaIngress['acquire']>>
+    try {
+      lease = await this.mediaIngress.acquire(`call held after ${reason}`)
+    } catch {
+      return // no call to hold; the capture logs why
+    }
+    await capture
+    const timers = (this.callHoldTimers ??= new Set()),
+      timer = setTimeout(() => {
+        timers.delete(timer)
+        lease.release()
+      }, holdCallMs)
+    timers.add(timer)
+  }
+
+  private async takeStreamSnapshot(reason: string) {
     const start = Date.now(),
       name = this.ringCamera.name
     let lease: Awaited<ReturnType<RingMediaIngress['acquire']>> | undefined,
@@ -990,6 +1020,7 @@ export class CameraSource
         label: `${name} snapshot`,
       })
       controller.signal.addEventListener('abort', () => transcoder.stop(), { once: true })
+      if (controller.signal.aborted) transcoder.stop()
       await transcoder.exited
       const frame = Buffer.concat(chunks)
       if (!isJpeg(frame)) {
@@ -1006,12 +1037,7 @@ export class CameraSource
       return undefined
     } finally {
       clearTimeout(timer)
-      const held = lease
-      if (held && holdCallMs > 0) {
-        setTimeout(() => held.release(), holdCallMs)
-      } else {
-        held?.release()
-      }
+      lease?.release()
     }
   }
 
@@ -1021,8 +1047,13 @@ export class CameraSource
     }
 
     // Ring has no snapshot for this camera: the last frame taken from its stream, kept until
-    // the next (it is the latest visitor or live view), or a note saying when one will come
+    // the next (it is the latest visitor or live view), or a note saying when one will come.
+    // Shortly after a ring, only a frame of that ring: never an earlier visitor's.
     if (hasSnapshotsFromStream(this.ringCamera)) {
+      const ringing = Date.now() - this.lastRingAt < RING_FRAME_ONLY_MS
+      if (ringing && this.cachedSnapshotAt < this.lastRingAt) {
+        return readFileAsync(noFrameOfThisRingPath)
+      }
       return this.cachedSnapshot ?? readFileAsync(noStreamSnapshotYetPath)
     }
 
@@ -1582,6 +1613,8 @@ export class CameraSource
   }
 
   shutdown() {
+    for (const timer of this.callHoldTimers ?? []) clearTimeout(timer)
+    this.callHoldTimers?.clear()
     for (const [sessionId, session] of Object.entries(this.sessions)) {
       delete this.sessions[sessionId]
       session.stop()

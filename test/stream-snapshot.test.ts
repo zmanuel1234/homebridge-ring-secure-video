@@ -11,6 +11,7 @@ import { useLogger } from 'ring-client-api/util'
 import { RingMediaIngress } from '../src/ring-media-ingress.js'
 import { getRecordingFfmpegPath } from '../src/ffmpeg-capabilities.js'
 import {
+  RING_FRAME_ONLY_MS,
   hasSnapshotsFromStream,
   isJpeg,
   STREAM_SNAPSHOT_SKIP_FRAMES,
@@ -22,6 +23,15 @@ useLogger({ logInfo() {}, logError() {} })
 
 // Ring Intercom Video has no Ring snapshot (Ring's snapshot API answers 404 for it, issue #156):
 // its snapshots are frames taken from its Ring call.
+
+const flush = async () => {
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve))
+}
+
+/** Compares images without a diff of their bytes. */
+function assertSameImage(actual: unknown, expected: Buffer, message?: string) {
+  assert.ok(Buffer.isBuffer(actual) && actual.equals(expected), message ?? 'same image')
+}
 
 const jpeg = (size = 2000) => Buffer.concat([Buffer.from([0xff, 0xd8]), Buffer.alloc(size), Buffer.from([0xff, 0xd9])])
 
@@ -45,7 +55,8 @@ function streamCamera(ingress: unknown, cached?: Buffer) {
     config: config(),
     mediaIngress: ingress,
     cachedSnapshot: cached,
-    cachedSnapshotAt: cached ? Date.now() : 0,
+    cachedSnapshotAt: cached ? Date.now() - 1000 : 0,
+    lastRingAt: 0,
   })
   return source as typeof source & {
     captureStreamSnapshot(reason: string, holdCallMs?: number): Promise<Buffer | undefined>
@@ -57,7 +68,7 @@ test('before any frame, HomeKit gets a note saying when one will come; Ring is n
   const source = streamCamera({})
   const shown = await source.getCurrentSnapshot()
   assert.ok(shown && isJpeg(shown))
-  assert.deepEqual(shown, await readFile(new URL('../media/snapshot-after-ring.jpg', import.meta.url)))
+  assertSameImage(shown, await readFile(new URL('../media/snapshot-after-ring.jpg', import.meta.url)))
 })
 
 /** A media ingress whose transcoder writes `output` and exits. */
@@ -84,8 +95,8 @@ test('a frame from the call becomes the snapshot, and the call is released', asy
     frame = jpeg(),
     { ingress, options } = fakeIngress(frame, released),
     source = streamCamera(ingress)
-  assert.deepEqual(await source.captureStreamSnapshot('ring'), frame)
-  assert.deepEqual(await source.getCurrentSnapshot(), frame)
+  assertSameImage(await source.captureStreamSnapshot('ring'), frame)
+  assertSameImage(await source.getCurrentSnapshot(), frame)
   assert.deepEqual(released, ['snapshot (ring)'])
   assert.deepEqual(
     (options[0] as { video: unknown }).video,
@@ -94,25 +105,74 @@ test('a frame from the call becomes the snapshot, and the call is released', asy
   )
 })
 
-test('a call kept for a recording is released after the hold', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
-  const released: string[] = [],
-    source = streamCamera(fakeIngress(jpeg(), released).ingress)
-  await source.captureStreamSnapshot('ring', 20_000)
-  assert.deepEqual(released, [])
-  t.mock.timers.tick(20_000)
-  assert.deepEqual(released, ['snapshot (ring)'])
+test('a call kept for a recording is released after the hold, also when the capture finds no frame', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  for (const output of [jpeg(), Buffer.from('no frame')]) {
+    const released: string[] = [],
+      source = streamCamera(fakeIngress(output, released).ingress)
+    await source.captureStreamSnapshot('ring', 20_000)
+    await flush()
+    assert.deepEqual(released, ['snapshot (ring)'])
+    t.mock.timers.tick(20_000)
+    assert.deepEqual(released, ['snapshot (ring)', 'call held after ring'])
+  }
+})
+
+test('a ring during a live-view capture still keeps the call for the recording', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const released: string[] = []
+  let finish: () => void = () => {}
+  const source = streamCamera({
+    acquire: async (consumer: string) => ({
+      createTranscoder: async (options: { stdoutCallback(data: Buffer): void }) => {
+        options.stdoutCallback(jpeg())
+        return { stop() {}, exited: new Promise<void>((resolve) => (finish = resolve)) }
+      },
+      release: () => released.push(consumer),
+    }),
+  })
+  const liveView = source.captureStreamSnapshot('live view')
+  await flush()
+  const ring = source.captureStreamSnapshot('ring', 20_000)
+  assert.equal(ring, liveView, 'one capture')
+  finish()
+  await ring
+  await flush()
+  t.mock.timers.tick(19_999)
+  assert.deepEqual(released, ['snapshot (live view)'])
+  t.mock.timers.tick(1)
+  assert.deepEqual(released, ['snapshot (live view)', 'call held after ring'])
+})
+
+test("after a ring, HomeKit never gets an earlier visitor's frame", async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 })
+  const rang = await readFile(new URL('../media/snapshot-rang.jpg', import.meta.url)),
+    earlier = jpeg(3000),
+    released: string[] = []
+  // a ring whose frame doesn't come: the earlier frame is not shown as this visitor
+  const source = streamCamera(fakeIngress(Buffer.from('no frame'), released).ingress, earlier)
+  assert.equal(await source.captureStreamSnapshot('ring'), undefined)
+  assertSameImage(await source.getCurrentSnapshot(), rang)
+  t.mock.timers.tick(RING_FRAME_ONLY_MS)
+  assertSameImage(await source.getCurrentSnapshot(), earlier, 'a minute later, the tile shows the last frame again')
+
+  // a ring whose frame comes: that frame
+  const ringFrame = jpeg(4000),
+    withFrame = streamCamera(fakeIngress(ringFrame, released).ingress, earlier)
+  await withFrame.captureStreamSnapshot('ring')
+  assertSameImage(await withFrame.getCurrentSnapshot(), ringFrame)
 })
 
 test('no frame keeps the last one, and concurrent requests share one capture', async () => {
   const released: string[] = [],
     old = jpeg(3000),
     source = streamCamera(fakeIngress(Buffer.from('not a jpeg'), released).ingress, old)
-  const [a, b] = await Promise.all([source.captureStreamSnapshot('ring'), source.captureStreamSnapshot('live view')])
+  // (two live views: after a ring with no frame, "Someone Rang" is shown instead, tested below)
+  const [a, b] = await Promise.all([source.captureStreamSnapshot('live view'), source.captureStreamSnapshot('live view')])
   assert.equal(a, undefined)
   assert.equal(b, undefined)
   assert.equal(released.length, 1, 'one capture for both')
-  assert.deepEqual(await source.getCurrentSnapshot(), old)
+  assertSameImage(await source.getCurrentSnapshot(), old)
 })
 
 test('a call that fails gives no frame and no error', async () => {
@@ -171,6 +231,6 @@ test('end to end: H.264 RTP from a Ring call becomes one JPEG through the media 
   const source = streamCamera(ingress)
   const frame = await source.captureStreamSnapshot('ring')
   assert.ok(frame && isJpeg(frame), 'one whole JPEG')
-  assert.deepEqual(await source.getCurrentSnapshot(), frame)
+  assertSameImage(await source.getCurrentSnapshot(), frame)
   assert.ok(STREAM_SNAPSHOT_SKIP_FRAMES > 0)
 })
