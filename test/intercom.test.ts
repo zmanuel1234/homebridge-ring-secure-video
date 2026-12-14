@@ -269,11 +269,16 @@ test('two dings active at once, listed in either order, are not counted again', 
     { id: 82, doorbot_id: 1, kind: 'ding' },
   ]
   await checkRuns()
+  assert.equal(pressed.length, 2, 'ding 82 counted on the first check that lists it')
   state.active = [
     { id: 82, doorbot_id: 1, kind: 'ding' },
     { id: 81, doorbot_id: 1, kind: 'ding' },
   ]
   await checkRuns()
+  state.active = [
+    { id: 81, doorbot_id: 1, kind: 'ding' },
+    { id: 82, doorbot_id: 1, kind: 'ding' },
+  ]
   await checkRuns()
   assert.equal(pressed.length, 2, 'ding 81, then ding 82; neither again')
 })
@@ -283,8 +288,7 @@ test("the log says how each press was detected, and when one is the press alread
   useLogger({
     logInfo: (...m: unknown[]) => lines.push(m.join(' ')),
     logError() {},
-    logDebug: (...m: unknown[]) => lines.push(m.join(' ')),
-  } as never)
+  })
   t.after(() => useLogger({ logInfo() {}, logError() {} }))
   const { device, state, checkRuns } = pollingIntercom(t)
   device.onDing.next()
