@@ -184,6 +184,15 @@
         "description": "If enabled, HKSV is disabled on cameras running on battery, to reduce battery and network impact. Battery models that are wired (power mode wired in the Ring app) keep HKSV.",
         "default": true
       },
+      "hksvLiveViewers": {
+        "title": "Live Viewers per Camera (with HKSV)",
+        "type": "integer",
+        "default": 1,
+        "minimum": 1,
+        "maximum": 10,
+        "placeholder": "1",
+        "description": "How many HomeKit devices can watch one camera's live view at the same time, for cameras with HomeKit Secure Video on (1 to 10, 1 by default). They share one Ring call, but each has its own FFmpeg on the Homebridge host, so more viewers use more CPU. Cameras without HKSV always allow 10, as homebridge-ring does."
+      },
       "homeKitAccessoryTag": {
         "title": "HomeKit Accessory Tag",
         "type": "string",
@@ -214,10 +223,19 @@
         "type": "boolean",
         "description": "Adds a \"<camera> Motion\" sensor for each camera, driven by the same motion events but not tied to the camera. With HomeKit Secure Video recording on, the Home app only notifies about the camera's own motion after analysing the clip; turn on notifications for this sensor instead to be told at once. It appears on this plugin's bridge."
       },
+      "motionClearSeconds": {
+        "title": "Motion Clears After",
+        "type": "integer",
+        "default": 30,
+        "minimum": 10,
+        "maximum": 300,
+        "placeholder": "30",
+        "description": "Seconds a camera's motion stays on in HomeKit after Ring's last motion alert (10 to 300, 30 by default). homebridge-ring keeps it on about 65 seconds, until Ring's alert expires; a shorter time lets HomeKit Secure Video start a new recording sooner, and \"no motion for…\" automations run sooner. With Doorbell Press Starts a Recording, also how long a press keeps motion on."
+      },
       "doorbellPressMotion": {
         "title": "Doorbell Press Starts a Recording",
         "type": "boolean",
-        "description": "For Ring doorbells with HomeKit Secure Video recording on: a doorbell press also turns on the camera's motion in HomeKit for 30 seconds, so HomeKit records the visitor even when Ring reported no motion (for example while a live view is open, or for someone who presses and leaves at once). A press while motion is already on keeps it on: one recording, not two. Notifications and automations on the camera's own motion sensor also see it; the separate notification sensor does not, as a press already gives a doorbell notification. No effect when the camera's motion sensor is hidden.",
+        "description": "For Ring doorbells with HomeKit Secure Video recording on: a doorbell press also turns on the camera's motion in HomeKit for 30 seconds (Motion Clears After), so HomeKit records the visitor even when Ring reported no motion (for example while a live view is open, or for someone who presses and leaves at once). A press while motion is already on keeps it on: one recording, not two. Notifications and automations on the camera's own motion sensor also see it; the separate notification sensor does not, as a press already gives a doorbell notification. No effect when the camera's motion sensor is hidden.",
         "default": false
       },
       "hideCameraSirenSwitch": {
@@ -358,6 +376,7 @@
           "items": [
             "enableHksv",
             "disableHksvOnBattery",
+            "hksvLiveViewers",
             "media"
           ]
         },
@@ -368,6 +387,7 @@
           "items": [
             "cameraMotionNotificationSensor",
             "doorbellPressMotion",
+            "motionClearSeconds",
             "enableCameraMotionHistory"
           ]
         },

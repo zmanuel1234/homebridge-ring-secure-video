@@ -576,6 +576,25 @@ export function isHksvEnabled(
   )
 }
 
+/** Live viewers per camera with HKSV off, as homebridge-ring allows. */
+export const LIVE_VIEWERS_WITHOUT_HKSV = 10
+
+/**
+ * How many live views of one camera HomeKit may have at once. With HKSV on, hksvLiveViewers (1
+ * to 10, 1 by default: each viewer has its own FFmpeg on the Homebridge host, sharing one Ring
+ * call); with it off, 10, as homebridge-ring.
+ */
+export function getLiveViewerLimit(
+  config: Pick<RingPlatformConfig, 'hksvLiveViewers'>,
+  hksvEnabled: boolean,
+) {
+  if (!hksvEnabled) return LIVE_VIEWERS_WITHOUT_HKSV
+  const viewers = config.hksvLiveViewers
+  return typeof viewers === 'number' && Number.isInteger(viewers) && viewers >= 1 && viewers <= 10
+    ? viewers
+    : 1
+}
+
 /** Every camera's source, so they can all be stopped when Homebridge shuts down. */
 const cameraSources = new Set<CameraSource>()
 
@@ -619,7 +638,7 @@ export class CameraSource
     const enableHksv = isHksvEnabled(config, ringCamera.operatingOnBattery)
 
     const controllerOptions: CameraControllerOptions = {
-      cameraStreamCount: enableHksv ? 1 : 10,
+      cameraStreamCount: getLiveViewerLimit(config, enableHksv),
       delegate: this,
       streamingOptions: {
         supportedCryptoSuites: [SRTPCryptoSuites.AES_CM_128_HMAC_SHA1_80],
@@ -966,7 +985,7 @@ export class CameraSource
       // A session that stops by itself (HomeKit stopped sending, or Ring ended the call) leaves
       // the list too, and HomeKit is told it ended: it doesn't always send its stop request
       // then, and until it does, the camera counts as busy for other viewers (with HKSV on, a
-      // camera allows one live view). Stops HomeKit asked for take it out of the list first.
+      // camera allows hksvLiveViewers live views, 1 by default). Stops HomeKit asked for take it out of the list first.
       // During a start request, the error answer tells HomeKit instead (telling it twice could
       // close another viewer's newly set up session).
       session.onStopped = () => {

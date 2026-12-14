@@ -68,6 +68,8 @@ const checkedElsewhere: Record<string, string> = {
   doorbellPressMotion: 'camera.ts: unset counts as off (truthy check), like the default false',
   alarmModeChangeDelaySeconds:
     'security-panel.ts: unset is 1 s, like the default 1 (security-panel.test.ts checks it)',
+  hksvLiveViewers: 'camera-source.ts: unset is 1, like the default 1 (camera-settings.test.ts checks it)',
+  motionClearSeconds: 'camera.ts: unset is 30 s, like the default 30 (camera-settings.test.ts checks it)',
 }
 test('every form default is checked', () => {
   const covered = new Set(['enableHksv', 'disableHksvOnBattery', 'media'])
