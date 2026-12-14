@@ -475,6 +475,7 @@ export class Camera extends BaseDataAccessory<RingCamera> {
 
     if (device.hasLight && !config.hideCameraLight) {
       const lightTargetTimer = new TargetValueTimer<boolean>()
+      let lightRequestId = 0
       this.registerCharacteristic({
         characteristicType: Characteristic.On,
         serviceType: Service.Lightbulb,
@@ -485,10 +486,17 @@ export class Camera extends BaseDataAccessory<RingCamera> {
 
           return value
         },
-        setValue: (value: boolean) => {
+        setValue: async (value: boolean) => {
+          const requestId = ++lightRequestId
           // Allow 30 seconds for the light value to update in our status updates from Ring
           lightTargetTimer.setTarget(value, 30000)
-          return device.setLight(value)
+          try {
+            return await device.setLight(value)
+          } catch (e) {
+            // Ring failed it: Ring's state is shown again at once, unless a newer request came
+            if (requestId === lightRequestId) lightTargetTimer.reset()
+            throw e
+          }
         },
         requestUpdate: () => device.requestUpdate(),
       })
