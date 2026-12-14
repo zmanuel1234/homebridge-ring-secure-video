@@ -6,7 +6,7 @@ import type { RingIntercom } from 'ring-client-api'
 import { useLogger } from 'ring-client-api/util'
 import { setHap } from '../src/hap.js'
 import type { RingPlatformConfig } from '../src/config.js'
-import { Intercom, RING_CALL_HOLD_MS, RING_SNAPSHOT_WAIT_MS } from '../src/intercom.js'
+import { Intercom, RING_CALL_HOLD_MS, RING_SNAPSHOT_WAIT_MS, SAME_PRESS_MS } from '../src/intercom.js'
 import { CameraSource } from '../src/camera-source.js'
 import { config, fake, internals, platformAccessory } from './helpers.js'
 
@@ -193,3 +193,108 @@ for (const [deviceType, settings, expected] of [
     assert.equal(hasSwitch, expected)
   })
 }
+
+// One press can reach the plugin twice: by Ring's push and by the 5 s check of the active
+// dings (seen 5 to 6 s apart on a real Intercom Video, #156). It must count once.
+
+/** An Intercom Video whose active dings (for the 5 s check) are `active`; timers and Date mocked. */
+function pollingIntercom(t: TestContext) {
+  mockCapture(t)
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: 1_000_000 })
+  const { device, intercom } = setUp(t, 'intercom_handset_video')
+  const state = { active: [] as { id: number; doorbot_id: number; kind: string }[] }
+  device.restClient.request = async () => state.active
+  const pressed = doorbellEvents(intercom)
+  const checkRuns = async () => {
+    t.mock.timers.tick(5_000)
+    await flush()
+  }
+  return { device, state, pressed, checkRuns }
+}
+
+test('a press reported by push, then found by the 5 s check, counts once (#156)', async (t) => {
+  const { device, state, pressed, checkRuns } = pollingIntercom(t)
+  device.onDing.next()
+  await flush()
+  state.active = [{ id: 71, doorbot_id: 1, kind: 'ding' }]
+  await checkRuns()
+  await checkRuns()
+  assert.equal(pressed.length, 1)
+})
+
+test('a press found by the check, then reported by a late push, counts once', async (t) => {
+  const { device, state, pressed, checkRuns } = pollingIntercom(t)
+  state.active = [{ id: 72, doorbot_id: 1, kind: 'ding' }]
+  await checkRuns()
+  await checkRuns() // the push comes 5 s later, past the 3 s throttle
+  device.onDing.next()
+  await flush()
+  assert.equal(pressed.length, 1)
+})
+
+test('a second press still counts: by push, or as a new ding found later by the check', async (t) => {
+  const { device, state, pressed, checkRuns } = pollingIntercom(t)
+  device.onDing.next()
+  await flush()
+  t.mock.timers.tick(4_000)
+  device.onDing.next() // a second push is a second press
+  await flush()
+  assert.equal(pressed.length, 2)
+
+  t.mock.timers.tick(SAME_PRESS_MS)
+  await flush()
+  state.active = [{ id: 73, doorbot_id: 1, kind: 'ding' }]
+  await checkRuns() // a new ding long after the last press, seen by the check alone
+  assert.equal(pressed.length, 3)
+})
+
+test('with no push at all, each new ding the check finds counts once', async (t) => {
+  const { state, pressed, checkRuns } = pollingIntercom(t)
+  state.active = [{ id: 74, doorbot_id: 1, kind: 'ding' }]
+  await checkRuns()
+  await checkRuns()
+  state.active = [{ id: 75, doorbot_id: 1, kind: 'ding' }]
+  await checkRuns()
+  assert.equal(pressed.length, 2)
+})
+
+test('two dings active at once, listed in either order, are not counted again', async (t) => {
+  const { state, pressed, checkRuns } = pollingIntercom(t)
+  state.active = [{ id: 81, doorbot_id: 1, kind: 'ding' }]
+  await checkRuns()
+  t.mock.timers.tick(SAME_PRESS_MS) // a while later, a new ding while the old one is still listed
+  await flush()
+  state.active = [
+    { id: 81, doorbot_id: 1, kind: 'ding' },
+    { id: 82, doorbot_id: 1, kind: 'ding' },
+  ]
+  await checkRuns()
+  assert.equal(pressed.length, 2, 'ding 82 counted on the first check that lists it')
+  state.active = [
+    { id: 82, doorbot_id: 1, kind: 'ding' },
+    { id: 81, doorbot_id: 1, kind: 'ding' },
+  ]
+  await checkRuns()
+  state.active = [
+    { id: 81, doorbot_id: 1, kind: 'ding' },
+    { id: 82, doorbot_id: 1, kind: 'ding' },
+  ]
+  await checkRuns()
+  assert.equal(pressed.length, 2, 'ding 81, then ding 82; neither again')
+})
+
+test("the log says how each press was detected, and when one is the press already counted", async (t) => {
+  const lines: string[] = []
+  useLogger({
+    logInfo: (...m: unknown[]) => lines.push(m.join(' ')),
+    logError() {},
+  })
+  t.after(() => useLogger({ logInfo() {}, logError() {} }))
+  const { device, state, checkRuns } = pollingIntercom(t)
+  device.onDing.next()
+  await flush()
+  state.active = [{ id: 91, doorbot_id: 1, kind: 'ding' }]
+  await checkRuns()
+  assert.ok(lines.includes('Doorbell pressed on Front Gate (push) — sending HomeKit event'), lines.join('\n'))
+  assert.ok(lines.includes('Front Gate: check, ding 91 is the press already counted'), lines.join('\n'))
+})

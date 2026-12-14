@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.1-beta.2 - 2026-12-14
+
+Pre-release of 1.6.1, for testing with a Ring Intercom Video (#156).
+
+- **Ring Intercom Video:** one press of the intercom's button now rings once in HomeKit. Ring can report a press both by push and through the plugin's 5-second check of active rings, and when the two came more than 3 seconds apart the press was counted twice (two doorbell notifications, about 6 s apart). A report from the other source (push or check) within 15 seconds of the last one now counts as the same press; a second push, or a new ring found later, still counts. The check also remembers every ring it has seen, so two rings listed at once aren't counted again.
+- The log now says how each press was detected, for example "Doorbell pressed on Front Gate (push)" or "(check, ding 123)", and "… is the press already counted" when a second report of the same press is skipped.
+
 ## 1.6.1-beta.1 - 2026-12-14
 
 Pre-release of 1.6.1, for testing with a Ring Intercom Video (#156).
