@@ -36,7 +36,8 @@ Everything `homebridge-ring` exposes is here too, with the same settings, plus:
 - **A second visit is not missed**: a new Ring motion alert while the last one is still active
   (ring-client-api keeps each active for 65 s) is reported to HomeKit as new motion, so it is
   recorded and notified.
-- **Ring Intercom Video** as a video doorbell camera, and `homeKitAccessoryTag` to expose the same
+- **Ring Intercom Video** as a video doorbell camera (its snapshots are frames taken from its video on
+  a ring and during live views, since Ring has none for it), and `homeKitAccessoryTag` to expose the same
   Ring device as a separate HomeKit accessory for testing.
 - **Robustness**: one device or location that fails to set up doesn't stop the others; starting
   while Ring can't be reached is retried; a restarted child bridge uses the newest Ring token;

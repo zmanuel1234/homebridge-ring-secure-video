@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.6.1-beta.1 - 2026-12-14
+
+Pre-release of 1.6.1, for testing with a Ring Intercom Video (#156).
+
+- **Ring Intercom Video snapshots** come from the intercom's own video. Ring has no snapshot for it: the plugin asked Ring for one at an address that answers 404 for this device, so doorbell notifications came without a picture and the log filled with 404s (Ring's own Visitor Snapshot needs a Ring subscription). Now:
+  - **On a ring**, the plugin takes one frame from the intercom's call and HomeKit's doorbell event waits for it, at most 6 s (usually 2 to 4), so the notification shows the visitor. With HKSV on, that call then stays open 20 s for the recording the ring starts, as the earlier "pre-warm" did (which this replaces). Without HKSV, a ring now opens a short call for the frame.
+  - **A live view** also takes a frame for the camera's tile.
+  - The last frame stays the camera's snapshot until the next one; before the first, the Home app shows "No Snapshot Yet — Shown after the next ring or live view". Ring is no longer asked for a snapshot of this device.
+  - These changes are only for Ring Intercom Video; homebridge-ring has no camera for intercoms, and other cameras are unchanged.
+
 ## 1.6.0 - 2026-12-13
 
 On the stable ring-client-api 15.0.0 (from 15.0.0-beta.0).
