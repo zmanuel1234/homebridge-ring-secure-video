@@ -156,3 +156,19 @@ test('an unclaimed pre-warmed call is stopped after 20 s without touching a late
   await new Promise((resolve) => setImmediate(resolve))
   assert.deepEqual(stopped, ['pre-warmed'])
 })
+
+for (const [deviceType, settings, expected] of [
+  ['intercom_handset_audio', {}, true],
+  ['intercom_handset_audio', { hideDoorbellSwitch: true }, true],
+  ['intercom_handset_video', {}, true],
+  ['intercom_handset_video', { hideDoorbellSwitch: true }, false],
+] as const) {
+  test(`${deviceType}${'hideDoorbellSwitch' in settings ? ' with hideDoorbellSwitch' : ''}: button switch for automations ${expected ? 'shown' : 'hidden'}`, (t) => {
+    mockTimers(t)
+    const { intercom } = setUp(t, deviceType, settings)
+    const hasSwitch = internals<{ accessory: { services: { UUID: string }[] } }>(intercom).accessory.services.some(
+      (service) => service.UUID === hapNodejs.Service.StatelessProgrammableSwitch.UUID,
+    )
+    assert.equal(hasSwitch, expected)
+  })
+}

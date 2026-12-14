@@ -206,7 +206,7 @@
       "hideDoorbellSwitch": {
         "title": "Hide Doorbell Programmable Switch",
         "type": "boolean",
-        "description": "Hides the Programmable Switch for Ring doorbells.  This switch is only useful for triggering an automation when the doorbell is pressed, so most users can safely hide it"
+        "description": "Hides the Programmable Switch for Ring doorbells and Ring Intercom Video.  This switch is only useful for triggering an automation when the doorbell is pressed, so most users can safely hide it"
       },
       "hideCameraLight": {
         "title": "Hide Camera Light",

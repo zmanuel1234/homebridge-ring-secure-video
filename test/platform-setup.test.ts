@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Subject } from 'rxjs'
 import * as hapNodejs from '@homebridge/hap-nodejs'
-import { RingDevice, type RingApi, type RingCamera } from 'ring-client-api'
+import { RingDevice, RingIntercom, type RingApi, type RingCamera } from 'ring-client-api'
 import type { API, Logging, PlatformAccessory as HomebridgeAccessory } from 'homebridge'
 import { setHap } from '../src/hap.js'
 import {
@@ -553,4 +553,31 @@ test('shutting down disconnects from Ring and shuts down the cameras', async () 
   events.shutdown()
   assert.equal(calls.disconnects, 1)
   assert.equal(cameraShutDown, true, 'cameras are shut down too')
+})
+
+test("hideDeviceIds also takes homebridge-ring's id for a Ring Intercom Video", async () => {
+  const intercom = new RingIntercom(
+    fake<ConstructorParameters<typeof RingIntercom>[0]>({
+      id: 7,
+      kind: 'intercom_handset_video',
+      description: 'Front Gate',
+      subscribed: true,
+      settings: {},
+    }),
+    fake<ConstructorParameters<typeof RingIntercom>[1]>({ request: async () => ({}) }),
+  )
+  const location = { ...fakeLocation('Home', async () => []), intercoms: [intercom] }
+  for (const [label, hidden, expectCreated] of [
+    ['not hidden', [], 1],
+    ["homebridge-ring's id", [hapNodejs.uuid.generate('7')], 0],
+    ["this plugin's id", [hapNodejs.uuid.generate('7intercam')], 0],
+  ] as const) {
+    const { platform } = platformWith([location], [], { config: { hideDeviceIds: hidden } })
+    let created = 0
+    internals<{ accessoryFactory: () => unknown }>(platform).accessoryFactory = () => () => {
+      created++
+    }
+    await platform.connectWithRetry()
+    assert.equal(created, expectCreated, label)
+  }
 })

@@ -147,6 +147,11 @@ interface HapDevice {
   isCamera: boolean
   isIntercomVideo: boolean
   id: string
+  /**
+   * The id homebridge-ring gives the same device, where this plugin's differs (Ring Intercom
+   * Video, and cameras with externalCameraIdSalt), so hideDeviceIds copied from it still apply.
+   */
+  homebridgeRingId?: string
   name: string
   createAccessory: AccessoryFactory | null
 }
@@ -1019,6 +1024,10 @@ export class RingPlatform implements DynamicPlatformPlugin {
                 cameraIdDifferentiator +
                 cameraIdentitySalt +
                 accessoryIdSuffix,
+              homebridgeRingId:
+                isIntercomVideo || cameraIdentitySalt
+                  ? device.id.toString() + (isCamera ? 'camera' : '') + accessoryIdSuffix
+                  : undefined,
               name: device.name + accessoryNameSuffix,
               createAccessory,
             }
@@ -1067,10 +1076,12 @@ export class RingPlatform implements DynamicPlatformPlugin {
             isCamera,
             isIntercomVideo,
             id,
+            homebridgeRingId,
             name,
             createAccessory,
           }) => {
             const uuid = hap.uuid.generate(id),
+              homebridgeRingUuid = homebridgeRingId && hap.uuid.generate(homebridgeRingId),
               displayName = name
             try {
 
@@ -1079,6 +1090,7 @@ export class RingPlatform implements DynamicPlatformPlugin {
                 (config.hideLightGroups &&
                   deviceType === RingDeviceType.BeamsLightGroupSwitch) ||
                 hideDeviceIds.includes(uuid) ||
+                (homebridgeRingUuid && hideDeviceIds.includes(homebridgeRingUuid)) ||
                 (onlyDeviceTypes && !onlyDeviceTypes.includes(deviceType))
               ) {
                 if (!ignoreHiddenDeviceTypes.includes(deviceType)) {
