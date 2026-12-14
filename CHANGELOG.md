@@ -3,7 +3,7 @@
 ## 1.6.1 - 2026-12-14
 
 For Ring Intercom Video (#156). Tested as 1.6.1-beta.1 and 1.6.1-beta.2 by the reporter of #156 with
-their Ring Intercom Video: about 2–3 s for a ring's snapshot, and one press rings once.
+their Ring Intercom Video: 2.2–3.2 s for a ring's snapshot (beta.1), and one press rings once (beta.2).
 
 - **Ring Intercom Video snapshots** come from the intercom's own video. Ring has no snapshot for it: the plugin asked Ring for one at an address that answers 404 for this device, so doorbell notifications came without a picture and the log filled with 404s (Ring's own Visitor Snapshot needs a Ring subscription). Now:
   - **On a ring**, the plugin takes one frame from the intercom's call and HomeKit's doorbell event (and so the chime on your Apple devices) waits for it, a few seconds and at most 6 s, so the notification shows the visitor. If no frame comes in time, the notification shows "Someone Rang — No picture of this visitor", never an earlier visitor's picture. With HKSV on, that call then stays open 20 s for the recording the ring starts, as the earlier "pre-warm" did (which this replaces). Without HKSV, a ring now opens a short call for the frame.
