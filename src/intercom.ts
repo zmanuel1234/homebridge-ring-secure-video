@@ -5,19 +5,17 @@ import type { RingPlatformConfig } from './config.js'
 import type { PlatformAccessory } from 'homebridge'
 import { BaseDataAccessory } from './base-data-accessory.js'
 import { logError, logInfo } from 'ring-client-api/util'
-import { exhaustMap, filter, map, share, throttleTime } from 'rxjs/operators'
+import { concatMap, exhaustMap, filter, map, share, throttleTime } from 'rxjs/operators'
 import { EMPTY, interval, merge, Subject } from 'rxjs'
 import { CameraSource, isHksvEnabled } from './camera-source.js'
 import type { RingRestClient } from 'ring-client-api/rest-client'
-import type { StreamingSession } from 'ring-client-api/streaming/streaming-session'
 
 /**
  * The parts of ring-client-api's RingIntercom that its types mark private but that are public at
- * run time (compiled JavaScript has no private fields here): the REST client and the doorbot URL.
+ * run time (compiled JavaScript has no private fields here): the REST client.
  */
 interface IntercomInternals {
   restClient: RingRestClient
-  doorbotUrl(path: string): string
 }
 const internals = (device: RingIntercom) => device as unknown as IntercomInternals
 
@@ -28,8 +26,8 @@ interface ActiveDing {
   kind: string
 }
 
-/** The camera proxy for Ring Intercom Video, with the plugin's pre-warm. */
-type IntercomVideoProxy = RingCamera & { preWarmCamera(): void }
+/** The camera proxy for Ring Intercom Video. */
+type IntercomVideoProxy = RingCamera
 
 /**
  * Creates a RingCamera-compatible proxy for a Ring Intercom Video device.
@@ -41,7 +39,7 @@ type IntercomVideoProxy = RingCamera & { preWarmCamera(): void }
  */
 function createIntercomVideoProxy(device: RingIntercom): IntercomVideoProxy {
   const proxy = Object.create(RingCamera.prototype) as IntercomVideoProxy
-  const { restClient, doorbotUrl } = internals(device)
+  const { restClient } = internals(device)
 
   // RingCamera defines several properties (e.g. `name`, `id`) as getter-only on its
   // prototype. Object.assign would try to set them via the prototype setter and throw.
@@ -93,77 +91,38 @@ function createIntercomVideoProxy(device: RingIntercom): IntercomVideoProxy {
   define('hasSiren', false)
   define('hasInHomeDoorbell', false)
   define('model', 'Ring Intercom Video')
-  // Pre-warm support: start the WebRTC call the moment a ding is detected so
-  // the camera is already streaming when HKSV requests the recording.
-  let preWarmedCall: Promise<StreamingSession> | null = null
-  let preWarmCleanup: ReturnType<typeof setTimeout> | null = null
-
-  const realStartLiveCall = () => RingCamera.prototype.startLiveCall.call(proxy)
-
-  define('startLiveCall', () => {
-    if (preWarmedCall) {
-      const call = preWarmedCall
-      preWarmedCall = null
-      if (preWarmCleanup) {
-        clearTimeout(preWarmCleanup)
-        preWarmCleanup = null
-      }
-      logInfo(`${device.name}: using pre-warmed camera session for recording`)
-      return call
-    }
-    return realStartLiveCall()
-  })
-
-  define('preWarmCamera', () => {
-    if (preWarmedCall) return
-    logInfo(`${device.name}: pre-warming camera connection`)
-    const call = realStartLiveCall()
-    preWarmedCall = call
-    // Handled here, so a call that fails before anything awaits it isn't an unhandled rejection
-    // (which stops Homebridge); a recording then starts its own call instead of this failed one.
-    call.catch((e) => {
-      if (preWarmedCall !== call) return
-      logError(`${device.name}: pre-warmed camera connection failed`)
-      logError(e)
-      preWarmedCall = null
-      if (preWarmCleanup) {
-        clearTimeout(preWarmCleanup)
-        preWarmCleanup = null
-      }
-    })
-    // Clean up if HKSV doesn't claim it within 20 seconds. Taken out of the slot first, so a
-    // recording arriving while it still connects starts its own call rather than get this one
-    // stopped under it, and a newer pre-warm isn't cleared by this one's timer.
-    preWarmCleanup = setTimeout(() => {
-      if (preWarmedCall !== call) return
-      preWarmedCall = null
-      preWarmCleanup = null
-      call
-        .then((session) => session.stop())
-        .catch(() => undefined) // a failed call has nothing to stop
-    }, 20000)
-  })
-
-  // Override getSnapshot: intercom uses the same doorbots snapshot endpoint as cameras.
-  // After a successful fetch, mark hasSnapshotWithinLifetime=true so CameraSource
-  // doesn't fire a redundant reload on every HomeKit snapshot request.
-  define('getSnapshot', async (_options?: { uuid?: string }) => {
-    try {
-      const snapshot = await restClient.request<Buffer>({
-        url: doorbotUrl.call(device, 'snapshot'),
-        responseType: 'buffer',
-      })
-      define('hasSnapshotWithinLifetime', true)
-      setTimeout(() => {
-        define('hasSnapshotWithinLifetime', false)
-      }, proxy.snapshotLifeTime)
-      return snapshot
-    } catch {
-      throw new Error(`Snapshot not available for ${device.name}`)
-    }
-  })
+  // Ring has no snapshot for Ring Intercom Video (its snapshot endpoint answers 404, and its
+  // Visitor Snapshot needs a Ring subscription), so CameraSource takes frames from its call
+  // instead (dgreif/ring has no camera for intercoms). Nothing asks Ring for one.
+  define('snapshotsFromStream', true)
+  define('getSnapshot', () =>
+    Promise.reject(new Error(`Ring has no snapshot for ${device.name}; it comes from the stream`)),
+  )
 
   return proxy
+}
+
+/**
+ * How long a ring's HomeKit event waits for the frame taken from the call (a few seconds), so
+ * the notification shows the visitor; after that it goes with a "Someone Rang" image instead.
+ */
+export const RING_SNAPSHOT_WAIT_MS = 6000
+
+/**
+ * How long the call a ring opens (for its snapshot) stays open afterwards with HKSV on, so the
+ * recording the ring starts gets the call already streaming instead of black frames. This is
+ * what the plugin's earlier "pre-warm" did; the snapshot now opens that call.
+ */
+export const RING_CALL_HOLD_MS = 20000
+
+function waitAtMost<T>(promise: Promise<T>, ms: number) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([
+    promise,
+    new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), ms)
+    }),
+  ]).finally(() => clearTimeout(timer))
 }
 
 /** How often Intercom Video asks Ring for an active ding (its ding pushes don't arrive). */
@@ -193,11 +152,13 @@ export class Intercom extends BaseDataAccessory<RingIntercom> {
       isIntercomVideo = device.deviceType === 'intercom_handset_video'
 
     // Set up camera streaming for Ring Intercom Video before other services
-    let intercomVideoProxy: IntercomVideoProxy | null = null
+    let intercomVideoProxy: IntercomVideoProxy | null = null,
+      intercomCameraSource: CameraSource | null = null
     if (isIntercomVideo) {
       const cameraProxy = createIntercomVideoProxy(device)
       intercomVideoProxy = cameraProxy
       const cameraSource = new CameraSource(cameraProxy, config)
+      intercomCameraSource = cameraSource
       accessory.configureController(cameraSource.controller)
 
       this.registerCharacteristic({
@@ -260,10 +221,26 @@ export class Intercom extends BaseDataAccessory<RingIntercom> {
       })(),
       onDoorbellPressed = onDingDetected.pipe(
         throttleTime(3000),
-        map(() => {
+        // Intercom Video: a frame from the call is taken first, so the notification HomeKit
+        // shows for the press has the visitor in it (for at most RING_SNAPSHOT_WAIT_MS)
+        concatMap(async () => {
+          if (intercomCameraSource) {
+            await waitAtMost(
+              intercomCameraSource.captureStreamSnapshot(
+                'ring',
+                // the call stays open for the HKSV recording the ring starts
+                intercomVideoProxy && isHksvEnabled(config, intercomVideoProxy.operatingOnBattery)
+                  ? RING_CALL_HOLD_MS
+                  : 0,
+              ),
+              RING_SNAPSHOT_WAIT_MS,
+            )
+          }
           logInfo(`Doorbell pressed on ${device.name} — sending HomeKit event`)
           return ProgrammableSwitchEvent.SINGLE_PRESS
         }),
+        // one frame and one event per ring for both subscribers (Doorbell and the button switch)
+        share(),
       ),
       syncLockState = () => {
         const state = this.getLockState()
@@ -361,21 +338,6 @@ export class Intercom extends BaseDataAccessory<RingIntercom> {
         markAsUnlocked()
       }
     })
-
-    // Pre-warm the camera WebRTC connection on every ding so HKSV recording
-    // gets live video instead of black frames.
-    // Only with HKSV: recordings are what it is for (a live view opened within 20 s would also
-    // use it), and without HKSV it would open a Ring live call on every ding that usually nothing
-    // claims.
-    if (
-      intercomVideoProxy &&
-      isHksvEnabled(config, intercomVideoProxy.operatingOnBattery)
-    ) {
-      const proxy = intercomVideoProxy
-      onDingDetected.subscribe(() => {
-        proxy.preWarmCamera()
-      })
-    }
 
     // Doorbell Service
     this.registerObservableCharacteristic({

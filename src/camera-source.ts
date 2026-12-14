@@ -70,7 +70,51 @@ import { normalizeMediaConfig } from './media-config.js'
 const mediaDirectory = path.join(fileURLToPath(new URL('.', import.meta.url)), '..', 'media'),
   readFileAsync = promisify(readFile),
   cameraOfflinePath = path.join(mediaDirectory, 'camera-offline.jpg'),
-  snapshotsBlockedPath = path.join(mediaDirectory, 'snapshots-blocked.jpg')
+  snapshotsBlockedPath = path.join(mediaDirectory, 'snapshots-blocked.jpg'),
+  noStreamSnapshotYetPath = path.join(mediaDirectory, 'snapshot-after-ring.jpg'),
+  noFrameOfThisRingPath = path.join(mediaDirectory, 'snapshot-rang.jpg')
+
+/**
+ * After a ring, how long only a frame taken since the ring may be shown: HomeKit builds the
+ * ring's notification in that time, and an earlier visitor's frame must not look like this one.
+ */
+export const RING_FRAME_ONLY_MS = 60_000
+
+/**
+ * A camera Ring has no snapshot for (Ring Intercom Video: Ring's snapshot API answers 404 for it,
+ * and its Visitor Snapshot needs a Ring subscription). Its snapshots are frames taken from its
+ * Ring call instead: on a ring, and during live views.
+ */
+export function hasSnapshotsFromStream(camera: object) {
+  return (camera as { snapshotsFromStream?: boolean }).snapshotsFromStream === true
+}
+
+/** Decoded frames skipped before the one kept, so the call's first (often dark) frames aren't. */
+export const STREAM_SNAPSHOT_SKIP_FRAMES = 12
+
+/** How long a frame may take: the Ring call, a key frame and the skipped frames. */
+export const STREAM_SNAPSHOT_TIMEOUT_MS = 15_000
+
+/** FFmpeg arguments that turn a Ring call's video into one JPEG on stdout. */
+export function streamSnapshotFfmpegOptions() {
+  return {
+    audio: ['-an'],
+    video: [
+      '-vf', `select=gte(n\\,${STREAM_SNAPSHOT_SKIP_FRAMES})`,
+      '-frames:v', '1', '-c:v', 'mjpeg', '-q:v', '3',
+    ],
+    output: ['-f', 'image2pipe', 'pipe:1'],
+  }
+}
+
+/** Whether `data` is a whole JPEG (start and end markers), not an empty or cut-off one. */
+export function isJpeg(data: Buffer) {
+  return (
+    data.length > 1000 &&
+    data[0] === 0xff && data[1] === 0xd8 &&
+    data[data.length - 2] === 0xff && data[data.length - 1] === 0xd9
+  )
+}
 
 function getDurationSeconds(start: number) {
   return (Date.now() - start) / 1000
@@ -921,9 +965,96 @@ export class CameraSource
     }
   }
 
+  private streamSnapshotPromise?: Promise<Buffer | undefined>
+  private lastRingAt = 0
+  private callHoldTimers?: Set<ReturnType<typeof setTimeout>>
+
+  /**
+   * For a camera with snapshots from its stream: takes one frame from its Ring call (the one
+   * already open, as on a ring or a live view, else a new one) and keeps it as its snapshot.
+   * A capture already running is shared. `holdCallMs` keeps the call open that long after the
+   * frame (or the failed try), for a recording that follows a ring. Never rejects; resolves with
+   * the frame, or undefined if none came.
+   */
+  captureStreamSnapshot(reason: string, holdCallMs = 0): Promise<Buffer | undefined> {
+    if (reason === 'ring') this.lastRingAt = Date.now()
+    this.streamSnapshotPromise ??= this.takeStreamSnapshot(reason).finally(() => {
+      this.streamSnapshotPromise = undefined
+    })
+    const capture = this.streamSnapshotPromise
+    if (holdCallMs > 0) void this.holdCall(reason, capture, holdCallMs)
+    return capture
+  }
+
+  /** Keeps the camera's Ring call open until `holdCallMs` after `capture` ends. */
+  private async holdCall(reason: string, capture: Promise<unknown>, holdCallMs: number) {
+    let lease: Awaited<ReturnType<RingMediaIngress['acquire']>>
+    try {
+      lease = await this.mediaIngress.acquire(`call held after ${reason}`)
+    } catch {
+      return // no call to hold; the capture logs why
+    }
+    await capture
+    const timers = (this.callHoldTimers ??= new Set()),
+      timer = setTimeout(() => {
+        timers.delete(timer)
+        lease.release()
+      }, holdCallMs)
+    timers.add(timer)
+  }
+
+  private async takeStreamSnapshot(reason: string) {
+    const start = Date.now(),
+      name = this.ringCamera.name
+    let lease: Awaited<ReturnType<RingMediaIngress['acquire']>> | undefined,
+      timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const controller = new AbortController()
+      timer = setTimeout(() => controller.abort(), STREAM_SNAPSHOT_TIMEOUT_MS)
+      lease = await this.mediaIngress.acquire(`snapshot (${reason})`, controller.signal)
+      const chunks: Buffer[] = []
+      const transcoder = await lease.createTranscoder({
+        ...streamSnapshotFfmpegOptions(),
+        signal: controller.signal,
+        stdoutCallback: (data) => chunks.push(data),
+        label: `${name} snapshot`,
+      })
+      controller.signal.addEventListener('abort', () => transcoder.stop(), { once: true })
+      if (controller.signal.aborted) transcoder.stop()
+      await transcoder.exited
+      const frame = Buffer.concat(chunks)
+      if (!isJpeg(frame)) {
+        logInfo(`No snapshot from the stream for ${name} (${reason}, ${getDurationSeconds(start)}s)`)
+        return undefined
+      }
+      this.cachedSnapshot = frame
+      this.cachedSnapshotAt = Date.now()
+      logInfo(`Snapshot taken from the stream for ${name} (${reason}, ${getDurationSeconds(start)}s)`)
+      return frame
+    } catch (e) {
+      logInfo(`No snapshot from the stream for ${name} (${reason}, ${getDurationSeconds(start)}s)`)
+      logDebug(e)
+      return undefined
+    } finally {
+      clearTimeout(timer)
+      lease?.release()
+    }
+  }
+
   private getCurrentSnapshot() {
     if (this.ringCamera.isOffline) {
       return readFileAsync(cameraOfflinePath)
+    }
+
+    // Ring has no snapshot for this camera: the last frame taken from its stream, kept until
+    // the next (it is the latest visitor or live view), or a note saying when one will come.
+    // Shortly after a ring, only a frame of that ring: never an earlier visitor's.
+    if (hasSnapshotsFromStream(this.ringCamera)) {
+      const ringing = Date.now() - this.lastRingAt < RING_FRAME_ONLY_MS
+      if (ringing && this.cachedSnapshotAt < this.lastRingAt) {
+        return readFileAsync(noFrameOfThisRingPath)
+      }
+      return this.cachedSnapshot ?? readFileAsync(noStreamSnapshotYetPath)
     }
 
     if (this.ringCamera.snapshotsAreBlocked) {
@@ -1118,6 +1249,10 @@ export class CameraSource
           session.start,
         )}s)`,
       )
+      // A camera Ring has no snapshot for gets one from this live view's call
+      if (hasSnapshotsFromStream(this.ringCamera)) {
+        void this.captureStreamSnapshot('live view')
+      }
     } else if (requestType === 'stop') {
       logInfo(`Stopped Live Stream for ${this.ringCamera.name}`)
       // out of the list first: HomeKit stopped it, so it needn't be told it ended
@@ -1478,6 +1613,8 @@ export class CameraSource
   }
 
   shutdown() {
+    for (const timer of this.callHoldTimers ?? []) clearTimeout(timer)
+    this.callHoldTimers?.clear()
     for (const [sessionId, session] of Object.entries(this.sessions)) {
       delete this.sessions[sessionId]
       session.stop()
