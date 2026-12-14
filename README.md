@@ -11,9 +11,12 @@
 [![Sponsor](https://img.shields.io/badge/Sponsor-zmanuel1234-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/zmanuel1234)
 [![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-zmanuel-FFDD00?logo=buymeacoffee&logoColor=black)](https://www.buymeacoffee.com/zmanuel)
 
-`homebridge-ring-secure-video` is a Homebridge platform plugin for Ring devices (alarm, sensors,
-locks, lights, cameras and doorbells), with HomeKit Secure Video (HKSV) recording for Ring cameras.
-It is meant to replace `homebridge-ring` on its own: one plugin, one Ring sign-in.
+`homebridge-ring-secure-video` builds on [`homebridge-ring`](https://github.com/dgreif/ring), the
+original, verified Ring plugin by Dusty Greif, and adds HomeKit Secure Video (HKSV) recording for
+Ring cameras and doorbells. It keeps homebridge-ring's support for the alarm, sensors, locks,
+lights, cameras and doorbells, with the same settings, so everything comes from one Ring sign-in.
+If you don't need HKSV recording or the other additions below, `homebridge-ring` remains a great
+choice.
 
 ## What it adds to homebridge-ring
 
@@ -118,9 +121,10 @@ Without `media.profile`, the profile is `adaptive`, so a config that only had
 
 ## Installation
 
-If you use `homebridge-ring` or `homebridge-ring-hksv`, remove or disable it first: this plugin
-exposes the same Ring devices, and with both running each device shows up twice in the Home app
-and both answer Ring's events. The settings have the same names, so your `homebridge-ring`
+Use one Ring plugin per Homebridge: this plugin includes homebridge-ring's devices, so if you
+already use `homebridge-ring` or `homebridge-ring-hksv`, disable it before enabling this one.
+With both running, each device would show up twice in the Home app and both would answer Ring's
+events. The settings have the same names, so your `homebridge-ring`
 settings and refresh token can be copied into this plugin's platform block (keeping
 `"platform": "Ring Secure Video"`, not `homebridge-ring`'s `"Ring"`).
 
