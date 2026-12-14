@@ -57,11 +57,47 @@ interface ActiveCall {
   releaseResource?: () => void
 }
 
-function clonePacket(packet: RtpPacket) {
+/** Dropped packets in this process, for all cameras. */
+let droppedPackets = 0
+
+/** Logs the first dropped packet and then every 1000th, so a bad stream can't flood the log. */
+function logDroppedPacket(what: string, error: unknown) {
+  if (droppedPackets++ % 1000 !== 0) return
+  let reason = 'unknown error'
+  try {
+    reason = error instanceof Error && error.message ? error.message : String(error)
+  } catch {
+    // a value without a usable toString; the log line must not throw
+  }
+  logDebug(`Dropped a Ring RTP packet werift could not ${what} (${droppedPackets} so far): ${reason}`)
+}
+
+/**
+ * werift 0.29 checks padding and extensions more strictly and throws on a packet it can't
+ * write or read back. Such a packet is dropped (undefined) rather than thrown inside an rxjs
+ * subscriber; a packet werift has already read should never be one.
+ */
+export function serializePacket(packet: RtpPacket) {
+  try {
+    return packet.serialize()
+  } catch (e) {
+    logDroppedPacket('write', e)
+    return undefined
+  }
+}
+
+export function clonePacket(packet: RtpPacket) {
   // Consumers alter SSRC/payload type. Serializing is intentionally the
   // isolation boundary: no HomeKit consumer may mutate Ring's RTP packet or a
   // sibling consumer's view of it.
-  return RtpPacket.deSerialize(packet.serialize())
+  const raw = serializePacket(packet)
+  if (!raw) return undefined
+  try {
+    return RtpPacket.deSerialize(raw)
+  } catch (e) {
+    logDroppedPacket('read back', e)
+    return undefined
+  }
 }
 
 function cleanSdp(sdp: string, includeVideo: boolean) {
@@ -197,7 +233,11 @@ export class RingMediaIngress {
       let released = false
       return {
         session,
-        subscribeVideo: (handler) => session.onVideoRtp.subscribe((packet) => handler(clonePacket(packet))),
+        subscribeVideo: (handler) =>
+          session.onVideoRtp.subscribe((packet) => {
+            const copy = clonePacket(packet)
+            if (copy) handler(copy)
+          }),
         createTranscoder: (options) => this.createTranscoder(session, options),
         release: () => {
           if (released) return
@@ -340,11 +380,13 @@ export class RingMediaIngress {
         .replace(/m=video \d+/, `m=video ${videoPort}`)
 
       subscriptions.add(session.onAudioRtp.subscribe((packet) => {
-        audioSplitter.send(packet.serialize(), { port: audioPort }).catch(logError)
+        const raw = serializePacket(packet)
+        if (raw) audioSplitter.send(raw, { port: audioPort }).catch(logError)
       }))
       if (videoSplitter) {
         subscriptions.add(session.onVideoRtp.subscribe((packet) => {
-          videoSplitter.send(packet.serialize(), { port: videoPort }).catch(logError)
+          const raw = serializePacket(packet)
+          if (raw) videoSplitter.send(raw, { port: videoPort }).catch(logError)
         }))
       }
 

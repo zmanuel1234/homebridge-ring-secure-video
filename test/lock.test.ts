@@ -22,6 +22,8 @@ interface LockInternals {
 function fakeLock(locked: string | undefined) {
   const commands: string[] = []
   const lock = internals<LockInternals>(Object.create(Lock.prototype))
+  // Object.create skips the class fields the constructor would set
+  internals<{ targetRequestId: number }>(lock).targetRequestId = 0
   lock.device = {
     data: { locked },
     sendCommand: async (command: string) => {
@@ -68,7 +70,7 @@ test('asking for the state the lock is already in sets no pending target', async
 })
 
 // A whole Lock accessory on a real HAP accessory, fed by Ring's data stream.
-async function lockAccessory(initial: string) {
+async function lockAccessory(initial: string, sendFails?: () => boolean) {
   const { BehaviorSubject } = await import('rxjs')
   const onData = new BehaviorSubject({ locked: initial })
   const commands: string[] = []
@@ -83,6 +85,7 @@ async function lockAccessory(initial: string) {
     },
     sendCommand: async (command: string) => {
       commands.push(command)
+      if (sendFails?.()) throw new Error('Ring hub connection lost')
     },
   }
   const hap = new hapNodejs.Accessory('Front Lock', hapNodejs.uuid.generate(`lock-${Math.random()}`))
@@ -136,4 +139,47 @@ test('a lock command Ring reports in time leaves no timeout behind', async (t) =
   assert.equal(internals<LockInternals>(lock).targetTimer, undefined)
   t.mock.timers.tick(LOCK_TARGET_TIMEOUT_MS)
   assert.deepEqual(await read(), { current: 0, target: 0 })
+})
+
+test('a lock command that cannot be sent shows the lock again at once (dgreif/ring#1938)', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let fail = true
+  const { read, service, commands } = await lockAccessory('locked', () => fail)
+  const target = service.getCharacteristic(Target)
+  await target.handleSetRequest(Target.UNSECURED)
+  assert.deepEqual(commands, ['lock.unlock'])
+  // the rejection is logged by the characteristic wiring; let it settle
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(await read(), { current: 1, target: 1 }, 'locked, not "Unlocking…" for 30 s')
+  assert.equal(target.value, 1, 'HomeKit is told')
+
+  // a later send that works shows Unlocking… as usual
+  fail = false
+  await target.handleSetRequest(Target.UNSECURED)
+  assert.deepEqual(await read(), { current: 1, target: 0 }, 'unlocking…')
+})
+
+test('a failed send of an older lock command leaves a newer pending one alone', async () => {
+  const { lock } = fakeLock('locked')
+  let rejectFirst: (e: Error) => void = () => {}
+  let calls = 0
+  internals<{ device: { sendCommand: () => Promise<void> } }>(lock).device.sendCommand = () =>
+    ++calls === 1
+      ? new Promise<void>((_, reject) => (rejectFirst = reject))
+      : Promise.resolve()
+  const first = lock.setTargetState(Target.UNSECURED)
+  await lock.setTargetState(Target.UNSECURED)
+  rejectFirst(new Error('lost'))
+  await assert.rejects(first, /lost/)
+  assert.equal(lock.getTargetState({ locked: 'locked' }), Target.UNSECURED)
+  clearTimeout(lock.targetTimer)
+})
+
+test('a failed send of the newest lock command clears its pending target', async () => {
+  const { lock } = fakeLock('locked')
+  internals<{ device: { sendCommand: () => Promise<void> } }>(lock).device.sendCommand = () =>
+    Promise.reject(new Error('lost'))
+  await assert.rejects(lock.setTargetState(Target.UNSECURED), /lost/)
+  assert.equal(lock.targetState, undefined)
+  assert.equal(lock.targetTimer, undefined)
 })
