@@ -676,9 +676,9 @@ test("with externalCameraIdSalt, homebridge-ring's unsalted camera id in hideDev
 test('an invalid hksvLiveViewers or motionClearSeconds is logged once at start; valid ones are not', () => {
   const bad = platformWith([], [], { config: { hksvLiveViewers: 'lots', motionClearSeconds: -5 } })
   assert.deepEqual(bad.log.warnings, [
-    'hksvLiveViewers "lots" is not valid; using 1',
+    'hksvLiveViewers "lots" is not valid; using 1 for cameras with HKSV',
     'motionClearSeconds -5 is not valid; using 30',
   ])
-  const good = platformWith([], [], { config: { hksvLiveViewers: 3, motionClearSeconds: 65 } })
+  const good = platformWith([], [], { config: { hksvLiveViewers: 3, motionClearSeconds: 16.1 } })
   assert.deepEqual(good.log.warnings, [])
 })

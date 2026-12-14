@@ -80,11 +80,11 @@ trinityhades.**
 | `alarmModeChangeDelaySeconds` | Seconds an alarm mode chosen in HomeKit must stay unchanged before it is sent to Ring (0–5, default 1). A slider in a HomeKit app passes other modes on the way (Off to Home passes Away); only the mode it settles on is sent. A shorter delay shows the change sooner, but a slow drag could then send a mode passed on the way, such as Away. `0` sends each mode at once |
 | `hideDeviceIds` | HomeKit IDs of devices to leave out of HomeKit (logged at every start). IDs copied from a `homebridge-ring` setup work too, except for cameras when `externalCameraIdSalt` is set |
 | `showPanicButtons` | Adds panic switches (use with caution) |
-
-Setting the alarm to Off from HomeKit (the Home app, Siri, or an automation or scene) also stops a fire, CO or panic alarm, or the siren, going off while the alarm is already disarmed, as with `homebridge-ring`.
 | `ffmpegPath` | Override FFmpeg binary path |
 | `debug` | Enables additional logging |
 | `disableLogs` | Disables plugin logging |
+
+Setting the alarm to Off from HomeKit (the Home app, Siri, or an automation or scene) also stops a fire, CO or panic alarm, or the siren, going off while the alarm is already disarmed, as with `homebridge-ring`.
 
 ## Media configuration
 

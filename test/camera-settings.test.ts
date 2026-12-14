@@ -3,7 +3,15 @@ import test from 'node:test'
 import * as hapNodejs from '@homebridge/hap-nodejs'
 import { setHap } from '../src/hap.js'
 import { Camera, getMotionWatchdogMs, MOTION_WATCHDOG_MS } from '../src/camera.js'
-import { getLiveViewerLimit, LIVE_VIEWERS_WITHOUT_HKSV, releaseTalkback, takeTalkback, TALKBACK_IDLE_MS } from '../src/camera-source.js'
+import {
+  getLiveViewerLimit,
+  LIVE_VIEWERS_WITHOUT_HKSV,
+  releaseTalkback,
+  sendTalkbackPacket,
+  takeTalkback,
+  TALKBACK_IDLE_MS,
+} from '../src/camera-source.js'
+import { RtpHeader, RtpPacket } from 'werift'
 import type { RingPlatformConfig } from '../src/config.js'
 import { config, platformAccessory, pushNotification, ringCamera, useMockFriendlyIntervals } from './helpers.js'
 
@@ -102,4 +110,22 @@ test('talk-back into a shared Ring call: one viewer at a time', () => {
   releaseTalkback(call, second) // its live view stopped
   assert.equal(takeTalkback(call, first, 500 + TALKBACK_IDLE_MS), true)
   assert.equal(takeTalkback({}, second, 0), true, 'another call is separate')
+})
+
+test("two viewers' talk-back into one Ring call: only the first viewer's packets reach Ring", () => {
+  const sent: string[] = []
+  let speakerActivations = 0
+  const call = {
+      activateCameraSpeaker: () => speakerActivations++,
+      sendAudioPacket: (packet: RtpPacket) => sent.push(packet.payload.toString()),
+    },
+    first = {},
+    second = {},
+    packet = (text: string) =>
+      new RtpPacket(new RtpHeader({ payloadType: 111, sequenceNumber: 1, timestamp: 1, ssrc: 5 }), Buffer.from(text)).serialize()
+  sendTalkbackPacket(call, first, { speakerActive: false }, packet('first'))
+  sendTalkbackPacket(call, second, { speakerActive: false }, packet('second'))
+  assert.deepEqual(sent, ['first'])
+  assert.equal(speakerActivations, 1)
+  releaseTalkback(call, first)
 })

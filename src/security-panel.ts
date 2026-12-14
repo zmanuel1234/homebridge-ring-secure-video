@@ -251,14 +251,18 @@ export class SecurityPanel extends BaseDeviceAccessory {
     // disarmed): it is sent anyway, since it is how HomeKit stops the alarm, as homebridge-ring
     // (which always sends the command) allows.
     const { alarmInfo, siren } = this.device.data,
-      stopsAlarm = mode === 'none' && (Boolean(alarmInfo) || siren?.state === 'on')
+      stopsAlarm = mode === 'none' && (Boolean(alarmInfo) || siren?.state === 'on'),
+      // Only then does Ring's mode report say nothing about the command (it is already Off);
+      // an armed alarm going off reports the change to Off as any disarm does
+      stopsAlarmWhileOff = stopsAlarm && this.device.data.mode === 'none'
     if (!bypass && this.device.data.mode === mode && !stopsAlarm) {
       logInfo(`${this.device.name} is already ${alarmModeNames[mode]}`)
       this.showRingAlarmState(request)
       return
     }
 
-    let commandError: unknown
+    let commandError: unknown,
+      commandAnswered = false
     try {
       const bypassContactSensors = bypass
           ? (await location.getDevices()).filter((device) => {
@@ -313,9 +317,17 @@ export class SecurityPanel extends BaseDeviceAccessory {
       await Promise.race([
         // Ring's mode is already Off when a disarm stops an alarm, so its report says nothing:
         // the command's own answer does (an error is caught below)
-        stopsAlarm ? command.then(() => undefined, (e: unknown) => {
-          commandError = e
-        }) : modeReported,
+        stopsAlarmWhileOff
+          ? command.then(
+            () => {
+              commandAnswered = true
+            },
+            (e: unknown) => {
+              commandAnswered = true
+              commandError = e
+            },
+          )
+          : modeReported,
         commandFailed,
         after(ALARM_COMMAND_TIMEOUT_MS),
       ])
@@ -326,8 +338,12 @@ export class SecurityPanel extends BaseDeviceAccessory {
     }
 
     const reportedMode = this.device.data.mode as AlarmMode | undefined
-    if (stopsAlarm && commandError) {
-      logError(`Ring didn't take the disarm that would stop ${this.device.name}'s alarm: ${describeAlarmError(commandError)}`)
+    if (stopsAlarmWhileOff && (commandError || !commandAnswered)) {
+      logError(
+        `Ring didn't take the disarm that would stop ${this.device.name}'s alarm: ${
+          commandError ? describeAlarmError(commandError) : `no answer within ${ALARM_COMMAND_TIMEOUT_MS / 1000} s`
+        }`,
+      )
     } else if (reportedMode !== mode) {
       logError(
         `Ring didn't change ${this.device.name} to ${alarmModeNames[mode]}: it is ${

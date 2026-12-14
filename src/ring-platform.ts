@@ -41,7 +41,7 @@ import { MultiLevelSwitch } from './multi-level-switch.js'
 import { Fan } from './fan.js'
 import { Outlet } from './outlet.js'
 import { Switch } from './switch.js'
-import { Camera, getMotionWatchdogMs } from './camera.js'
+import { Camera, isValidMotionClearSeconds } from './camera.js'
 import { getLiveViewerLimit, shutDownCameraSources } from './camera-source.js'
 import {
   PushHealthMonitor,
@@ -620,8 +620,8 @@ export class RingPlatform implements DynamicPlatformPlugin {
     )
     // A hand-edited value the settings form wouldn't allow: said once, the default is used
     for (const [key, valid, fallback] of [
-      ['hksvLiveViewers', getLiveViewerLimit(config, true) === config.hksvLiveViewers, '1'],
-      ['motionClearSeconds', getMotionWatchdogMs(config) === (config.motionClearSeconds as number) * 1000, '30'],
+      ['hksvLiveViewers', getLiveViewerLimit(config, true) === config.hksvLiveViewers, '1 for cameras with HKSV'],
+      ['motionClearSeconds', isValidMotionClearSeconds(config.motionClearSeconds), '30'],
     ] as const) {
       if (config[key] !== undefined && !valid) {
         this.log.warn(`${key} ${JSON.stringify(config[key])} is not valid; using ${fallback}`)

@@ -32,10 +32,12 @@ export const MOTION_WATCHDOG_MS = 30_000
  * motionClearSeconds (10 to 300, 30 by default). homebridge-ring keeps motion on until Ring's
  * alert expires, about 65 s; 30 s lets HomeKit Secure Video start a new recording sooner.
  */
-export function getMotionWatchdogMs({ motionClearSeconds: seconds }: Pick<RingPlatformConfig, 'motionClearSeconds'>) {
+export function isValidMotionClearSeconds(seconds: unknown): seconds is number {
   return typeof seconds === 'number' && Number.isFinite(seconds) && seconds >= 10 && seconds <= 300
-    ? Math.round(seconds * 1000)
-    : MOTION_WATCHDOG_MS
+}
+
+export function getMotionWatchdogMs({ motionClearSeconds: seconds }: Pick<RingPlatformConfig, 'motionClearSeconds'>) {
+  return isValidMotionClearSeconds(seconds) ? Math.round(seconds * 1000) : MOTION_WATCHDOG_MS
 }
 /** How long a battery camera's late snapshot is waited for, in the background, after an event. */
 export const SNAPSHOT_NOTIFICATION_WAIT_MS = 10_000

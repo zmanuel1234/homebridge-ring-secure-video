@@ -187,6 +187,39 @@ test('a disarm to stop an alarm that Ring refuses is logged, and waits for its a
   assert.deepEqual(errors(), ["Ring didn't take the disarm that would stop Alarm's alarm: Ring hub connection lost"])
 })
 
+test('disarming an armed alarm going off logs no error when Ring reports Off a little late', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { panel, device, commands } = fakePanel('all', (mode, report) => {
+    // like ring-client-api: Ring's next update still shows Away, so setAlarmMode rejects;
+    // Ring reports Off a second later
+    ;(device.onData as BehaviorSubject<object>).next({ mode: 'all', alarmInfo: { state: 'burglar-alarm' } })
+    setTimeout(() => report(mode), 1000)
+    return Promise.reject(new Error('Failed to set alarm mode to "none".  Sensors may require bypass'))
+  })
+  ;(device.onData as BehaviorSubject<object>).next({ mode: 'all', alarmInfo: { state: 'burglar-alarm' } })
+  const done = panel.setTargetState(State.DISARM)
+  t.mock.timers.tick(ALARM_TARGET_SETTLE_MS)
+  await settle()
+  t.mock.timers.tick(1000)
+  await settle()
+  t.mock.timers.tick(ALARM_MODE_GRACE_MS)
+  await done
+  assert.deepEqual(commands, ['none'])
+  assert.deepEqual(errors(), [])
+})
+
+test('a disarm to stop an alarm while Off that Ring never answers is logged after the wait', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { panel, device } = fakePanel('none', () => new Promise<void>(() => {}))
+  ;(device.onData as BehaviorSubject<object>).next({ mode: 'none', siren: { state: 'on' } })
+  const done = panel.setTargetState(State.DISARM)
+  t.mock.timers.tick(ALARM_TARGET_SETTLE_MS)
+  await settle()
+  t.mock.timers.tick(ALARM_COMMAND_TIMEOUT_MS)
+  await done
+  assert.deepEqual(errors(), ["Ring didn't take the disarm that would stop Alarm's alarm: no answer within 20 s"])
+})
+
 test('Away while already Away during an alarm still sends nothing (only a disarm stops it)', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { panel, device, commands } = fakePanel('all')

@@ -147,6 +147,29 @@ export function takeTalkback(call: object, viewer: object, now = Date.now()) {
   return true
 }
 
+/**
+ * One talk-back packet (Opus RTP from the viewer's talk-back FFmpeg) into the Ring call, unless
+ * another viewer of the same call has the talk-back (see takeTalkback).
+ */
+export function sendTalkbackPacket(
+  call: Pick<StreamingSession, 'activateCameraSpeaker' | 'sendAudioPacket'>,
+  viewer: object,
+  state: { speakerActive: boolean },
+  message: Buffer,
+) {
+  if (!takeTalkback(call, viewer)) return
+  if (!state.speakerActive) {
+    state.speakerActive = true
+    call.activateCameraSpeaker()
+  }
+  // deserialize and send to Ring - werift will handle encryption and other header params
+  try {
+    call.sendAudioPacket(RtpPacket.deSerialize(message))
+  } catch {
+    // deSerialize will sometimes fail, but the errors can be ignored
+  }
+}
+
 /** Frees `call`'s talk-back if `viewer` has it (its live view stopped). */
 export function releaseTalkback(call: object, viewer: object) {
   if (talkbackOwners.get(call)?.owner === viewer) talkbackOwners.delete(call)
@@ -378,24 +401,10 @@ class StreamingSessionWrapper {
 
     this.pipelineStops.push(() => transcoder.stop())
 
-    let cameraSpeakerActive = false
+    const talkback = { speakerActive: false }
     // used to send return audio from HomeKit to Ring
     const returnAudioTranscodedSplitter = new RtpSplitter(({ message }) => {
-        // another viewer of the same Ring call is talking: this one's audio is dropped
-        if (!takeTalkback(this.streamingSession, this)) return null
-        if (!cameraSpeakerActive) {
-          cameraSpeakerActive = true
-          this.streamingSession.activateCameraSpeaker()
-        }
-
-        // deserialize and send to Ring - werift will handle encryption and other header params
-        try {
-          const rtp: RtpPacket | undefined = RtpPacket.deSerialize(message)
-          this.streamingSession.sendAudioPacket(rtp)
-        } catch {
-          // deSerialize will sometimes fail, but the errors can be ignored
-        }
-
+        sendTalkbackPacket(this.streamingSession, this, talkback, message)
         return null
       })
     // Port first, so a failure here leaves nothing counted or open.
