@@ -125,10 +125,24 @@ function waitAtMost<T>(promise: Promise<T>, ms: number) {
   ]).finally(() => clearTimeout(timer))
 }
 
+/** How a press reached the plugin: Ring's push, or the check of the active dings (with its id). */
+interface DingDetection {
+  source: 'push' | 'check'
+  dingId?: string
+}
+
+function describeDetection({ source, dingId }: DingDetection) {
+  return source === 'push' ? 'push' : `check, ding ${dingId}`
+}
+
+/** How many ding ids the check remembers (it sees each active ding for a minute or so). */
+const SEEN_DING_IDS_KEPT = 50
+
 /**
  * A press reported once by Ring's push and once by the check of the active dings counts once,
  * if the two are at most this far apart (the check runs every DING_POLL_INTERVAL_MS, and its
- * request can take a few seconds).
+ * request can take a few seconds). By design, a second press within that time that only the
+ * check sees (its push lost) is taken for the first.
  */
 export const SAME_PRESS_MS = 15_000
 
@@ -193,7 +207,9 @@ export class Intercom extends BaseDataAccessory<RingIntercom> {
       // endpoint which can lag by ~60 seconds). Only Intercom Video needs it; a request
       // still running when the next one is due skips that one rather than piling up.
       onDingDetected = (() => {
-        let lastDingId: string | undefined
+        // Ding ids the check has seen (the latest, kept a while), so a ding still active is
+        // not a new press, and an older one still listed can't hide a new one
+        const seenDingIds = new Set<string>()
 
         const polled = !isIntercomVideo
           ? EMPTY
@@ -208,41 +224,42 @@ export class Intercom extends BaseDataAccessory<RingIntercom> {
                   return []
                 }
               }),
-              filter((active: ActiveDing[]) => {
-                const ding = active.find(
-                  (d) =>
-                    String(d.doorbot_id) === String(device.id) &&
-                    d.kind === 'ding',
-                )
-                if (!ding) return false
-                if (String(ding.id) === lastDingId) return false
-                lastDingId = String(ding.id)
-                return true
+              map((active: ActiveDing[]): DingDetection | undefined => {
+                const newIds = active
+                  .filter((d) => String(d.doorbot_id) === String(device.id) && d.kind === 'ding')
+                  .map((d) => String(d.id))
+                  .filter((id) => !seenDingIds.has(id))
+                for (const id of newIds) seenDingIds.add(id)
+                while (seenDingIds.size > SEEN_DING_IDS_KEPT) {
+                  seenDingIds.delete(seenDingIds.values().next().value as string)
+                }
+                // several new at once are one press as far as HomeKit can tell
+                return newIds.length ? { source: 'check', dingId: newIds[0] } : undefined
               }),
-              map(() => 'poll' as const),
+              filter((detection): detection is DingDetection => detection !== undefined),
             )
 
         // One press can reach the plugin both ways: Ring's push, and the next check of the
         // active dings (seen 5 s apart on a real Intercom Video, #156). A detection from the
-        // other way within SAME_PRESS_MS of the last one is that same press; a second push, or
-        // a new ding found by the check alone, still counts.
-        let lastSource: 'push' | 'poll' | undefined,
+        // other source within SAME_PRESS_MS of the last one is that same press; a second push,
+        // or a new ding found by the check alone, still counts.
+        let lastSource: DingDetection['source'] | undefined,
           lastDetectedAt = 0
-        const onePerPress = filter((source: 'push' | 'poll') => {
+        const onePerPress = filter((detection: DingDetection) => {
           const now = Date.now()
-          if (lastSource && source !== lastSource && now - lastDetectedAt < SAME_PRESS_MS) {
+          if (lastSource && detection.source !== lastSource && now - lastDetectedAt < SAME_PRESS_MS) {
+            logInfo(`${device.name}: ${describeDetection(detection)} is the press already counted`)
             return false
           }
-          lastSource = source
+          lastSource = detection.source
           lastDetectedAt = now
           return true
         })
 
-        // share() makes this hot: one polling interval, one lastDingId,
+        // share() makes this hot: one polling interval, one set of seen ids,
         // emission fans out to all subscribers (doorbell service + auto-open)
-        return merge(device.onDing.pipe(map(() => 'push' as const)), polled).pipe(
+        return merge(device.onDing.pipe(map((): DingDetection => ({ source: 'push' }))), polled).pipe(
           onePerPress,
-          map(() => undefined as void),
           share(),
         )
       })(),
@@ -250,7 +267,7 @@ export class Intercom extends BaseDataAccessory<RingIntercom> {
         throttleTime(3000),
         // Intercom Video: a frame from the call is taken first, so the notification HomeKit
         // shows for the press has the visitor in it (for at most RING_SNAPSHOT_WAIT_MS)
-        concatMap(async () => {
+        concatMap(async (detection: DingDetection) => {
           if (intercomCameraSource) {
             await waitAtMost(
               intercomCameraSource.captureStreamSnapshot(
@@ -263,7 +280,7 @@ export class Intercom extends BaseDataAccessory<RingIntercom> {
               RING_SNAPSHOT_WAIT_MS,
             )
           }
-          logInfo(`Doorbell pressed on ${device.name} — sending HomeKit event`)
+          logInfo(`Doorbell pressed on ${device.name} (${describeDetection(detection)}) — sending HomeKit event`)
           return ProgrammableSwitchEvent.SINGLE_PRESS
         }),
         // one frame and one event per ring for both subscribers (Doorbell and the button switch)

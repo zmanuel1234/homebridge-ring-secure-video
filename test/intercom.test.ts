@@ -257,3 +257,40 @@ test('with no push at all, each new ding the check finds counts once', async (t)
   await checkRuns()
   assert.equal(pressed.length, 2)
 })
+
+test('two dings active at once, listed in either order, are not counted again', async (t) => {
+  const { state, pressed, checkRuns } = pollingIntercom(t)
+  state.active = [{ id: 81, doorbot_id: 1, kind: 'ding' }]
+  await checkRuns()
+  t.mock.timers.tick(SAME_PRESS_MS) // a while later, a new ding while the old one is still listed
+  await flush()
+  state.active = [
+    { id: 81, doorbot_id: 1, kind: 'ding' },
+    { id: 82, doorbot_id: 1, kind: 'ding' },
+  ]
+  await checkRuns()
+  state.active = [
+    { id: 82, doorbot_id: 1, kind: 'ding' },
+    { id: 81, doorbot_id: 1, kind: 'ding' },
+  ]
+  await checkRuns()
+  await checkRuns()
+  assert.equal(pressed.length, 2, 'ding 81, then ding 82; neither again')
+})
+
+test("the log says how each press was detected, and when one is the press already counted", async (t) => {
+  const lines: string[] = []
+  useLogger({
+    logInfo: (...m: unknown[]) => lines.push(m.join(' ')),
+    logError() {},
+    logDebug: (...m: unknown[]) => lines.push(m.join(' ')),
+  } as never)
+  t.after(() => useLogger({ logInfo() {}, logError() {} }))
+  const { device, state, checkRuns } = pollingIntercom(t)
+  device.onDing.next()
+  await flush()
+  state.active = [{ id: 91, doorbot_id: 1, kind: 'ding' }]
+  await checkRuns()
+  assert.ok(lines.includes('Doorbell pressed on Front Gate (push) — sending HomeKit event'), lines.join('\n'))
+  assert.ok(lines.includes('Front Gate: check, ding 91 is the press already counted'), lines.join('\n'))
+})
