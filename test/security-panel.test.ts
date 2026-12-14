@@ -152,6 +152,33 @@ test('a mode Ring is already in sends no command', async (t) => {
   assert.deepEqual(logs, [['info', 'Alarm is already armed (Home)']])
 })
 
+for (const [label, data] of [
+  ['a fire alarm', { alarmInfo: { state: 'fire-alarm' } }],
+  ['a panic (burglar) alarm', { alarmInfo: { state: 'burglar-alarm' } }],
+  ['the siren', { siren: { state: 'on' } }],
+] as const) {
+  test(`Off from HomeKit while disarmed still sends a disarm, to stop ${label}`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const { panel, device, commands } = fakePanel('none')
+    ;(device.onData as BehaviorSubject<object>).next({ mode: 'none', ...data })
+    const done = panel.setTargetState(State.DISARM)
+    t.mock.timers.tick(ALARM_TARGET_SETTLE_MS)
+    await done
+    assert.deepEqual(commands, ['none'], 'as homebridge-ring, which always sends it')
+    assert.deepEqual(logs, [['info', 'Disarming Alarm to stop its alarm']])
+  })
+}
+
+test('Away while already Away during an alarm still sends nothing (only a disarm stops it)', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { panel, device, commands } = fakePanel('all')
+  ;(device.onData as BehaviorSubject<object>).next({ mode: 'all', alarmInfo: { state: 'burglar-alarm' } })
+  const done = panel.setTargetState(State.AWAY_ARM)
+  t.mock.timers.tick(ALARM_TARGET_SETTLE_MS)
+  await done
+  assert.deepEqual(commands, [])
+})
+
 test("a request during a Ring command is sent after it, and checks Ring's answer to itself", async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const finish: (() => void)[] = []

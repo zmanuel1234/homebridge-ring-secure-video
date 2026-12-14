@@ -240,8 +240,13 @@ export class SecurityPanel extends BaseDeviceAccessory {
     const mode: AlarmMode =
       state === State.AWAY_ARM ? 'all' : state === State.DISARM ? 'none' : 'some'
 
-    // Ring sends no update when the mode doesn't change, so a command would never be confirmed
-    if (!bypass && this.device.data.mode === mode) {
+    // Ring sends no update when the mode doesn't change, so a command would never be confirmed.
+    // Except a disarm while an alarm is going off (fire, CO, a panic button, or the siren while
+    // disarmed): it is sent anyway, since it is how HomeKit stops the alarm, as homebridge-ring
+    // (which always sends the command) allows.
+    const { alarmInfo, siren } = this.device.data,
+      stopsAlarm = mode === 'none' && (Boolean(alarmInfo) || siren?.state === 'on')
+    if (!bypass && this.device.data.mode === mode && !stopsAlarm) {
       logInfo(`${this.device.name} is already ${alarmModeNames[mode]}`)
       this.showRingAlarmState(request)
       return
@@ -268,7 +273,7 @@ export class SecurityPanel extends BaseDeviceAccessory {
         logInfo(`Arming (Away) ${this.device.name}${bypassLog}`)
         command = location.armAway(bypassSensorZids)
       } else if (mode === 'none') {
-        logInfo(`Disarming ${this.device.name}`)
+        logInfo(`Disarming ${this.device.name}${stopsAlarm ? ' to stop its alarm' : ''}`)
         command = location.disarm()
       } else {
         logInfo(`Arming (Home) ${this.device.name}${bypassLog}`)
