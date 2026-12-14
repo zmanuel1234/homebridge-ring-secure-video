@@ -125,7 +125,14 @@ function waitAtMost<T>(promise: Promise<T>, ms: number) {
   ]).finally(() => clearTimeout(timer))
 }
 
-/** How often Intercom Video asks Ring for an active ding (its ding pushes don't arrive). */
+/**
+ * A press reported once by Ring's push and once by the check of the active dings counts once,
+ * if the two are at most this far apart (the check runs every DING_POLL_INTERVAL_MS, and its
+ * request can take a few seconds).
+ */
+export const SAME_PRESS_MS = 15_000
+
+/** How often Intercom Video asks Ring for an active ding (its ding pushes don't always arrive). */
 const DING_POLL_INTERVAL_MS = 5000
 
 export class Intercom extends BaseDataAccessory<RingIntercom> {
@@ -212,12 +219,32 @@ export class Intercom extends BaseDataAccessory<RingIntercom> {
                 lastDingId = String(ding.id)
                 return true
               }),
-              map(() => undefined as void),
+              map(() => 'poll' as const),
             )
+
+        // One press can reach the plugin both ways: Ring's push, and the next check of the
+        // active dings (seen 5 s apart on a real Intercom Video, #156). A detection from the
+        // other way within SAME_PRESS_MS of the last one is that same press; a second push, or
+        // a new ding found by the check alone, still counts.
+        let lastSource: 'push' | 'poll' | undefined,
+          lastDetectedAt = 0
+        const onePerPress = filter((source: 'push' | 'poll') => {
+          const now = Date.now()
+          if (lastSource && source !== lastSource && now - lastDetectedAt < SAME_PRESS_MS) {
+            return false
+          }
+          lastSource = source
+          lastDetectedAt = now
+          return true
+        })
 
         // share() makes this hot: one polling interval, one lastDingId,
         // emission fans out to all subscribers (doorbell service + auto-open)
-        return merge(device.onDing, polled).pipe(share())
+        return merge(device.onDing.pipe(map(() => 'push' as const)), polled).pipe(
+          onePerPress,
+          map(() => undefined as void),
+          share(),
+        )
       })(),
       onDoorbellPressed = onDingDetected.pipe(
         throttleTime(3000),
