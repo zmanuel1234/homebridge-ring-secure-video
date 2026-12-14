@@ -172,6 +172,9 @@ export abstract class BaseDataAccessory<
           const requestId = ++setRequestId
           if (trackSetValue) {
             holdSetValue(newValue, SET_VALUE_SHOWN_MS)
+          } else {
+            // shown as requested, so that a failure's restore below is a change HomeKit gets
+            onValue.next(newValue)
           }
           // HAP checked the value against the characteristic's format, as above
           Promise.resolve()
