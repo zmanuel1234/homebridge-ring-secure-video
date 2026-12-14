@@ -3,7 +3,7 @@ import test from 'node:test'
 import * as hapNodejs from '@homebridge/hap-nodejs'
 import { setHap } from '../src/hap.js'
 import { Camera, getMotionWatchdogMs, MOTION_WATCHDOG_MS } from '../src/camera.js'
-import { getLiveViewerLimit, LIVE_VIEWERS_WITHOUT_HKSV } from '../src/camera-source.js'
+import { getLiveViewerLimit, LIVE_VIEWERS_WITHOUT_HKSV, releaseTalkback, takeTalkback, TALKBACK_IDLE_MS } from '../src/camera-source.js'
 import type { RingPlatformConfig } from '../src/config.js'
 import { config, platformAccessory, pushNotification, ringCamera, useMockFriendlyIntervals } from './helpers.js'
 
@@ -61,23 +61,45 @@ async function settle() {
   for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve))
 }
 
-test("a camera's motion clears after motionClearSeconds", async (t) => {
-  const { device, hap } = doorbell(t, { motionClearSeconds: 65 })
-  const motion = () =>
-    hap.getService(hapNodejs.Service.MotionSensor)?.getCharacteristic(hapNodejs.Characteristic.MotionDetected).value
-  device.processPushNotification(
-    pushNotification({
-      android_config: { category: 'com.ring.pn.live-event.motion' },
-      data: { event: { ding: { id: 71, detection_type: 'motion' } }, device: { id: 1 } },
-    }),
-  )
-  await settle()
-  assert.equal(motion(), true)
-  t.mock.timers.tick(30_000)
-  await settle()
-  assert.equal(motion(), true, 'still on at 30 s')
-  t.mock.timers.tick(35_000)
-  await settle()
-  assert.equal(motion(), false, 'off at 65 s')
-})
+const push = (category: string, id: number) =>
+  pushNotification({
+    android_config: { category: `com.ring.pn.live-event.${category}` },
+    data: { event: { ding: { id, detection_type: category } }, device: { id: 1 } },
+  })
 
+for (const [label, settings, category] of [
+  ['motion, history fallback off', { enableCameraMotionHistory: false }, 'motion'],
+  ['motion, history fallback on (the default)', { enableCameraMotionHistory: true }, 'motion'],
+  ['a doorbell press with doorbellPressMotion', { doorbellPressMotion: true }, 'ding'],
+] as const) {
+  test(`motionClearSeconds sets how long motion stays on: ${label}`, async (t) => {
+    const { device, hap } = doorbell(t, { motionClearSeconds: 65, ...settings })
+    const motion = () =>
+      hap.getService(hapNodejs.Service.MotionSensor)?.getCharacteristic(hapNodejs.Characteristic.MotionDetected).value
+    device.processPushNotification(push(category, 71))
+    await settle()
+    assert.equal(motion(), true)
+    t.mock.timers.tick(30_000)
+    await settle()
+    assert.equal(motion(), true, 'still on at 30 s')
+    t.mock.timers.tick(35_000)
+    await settle()
+    assert.equal(motion(), false, 'off at 65 s')
+  })
+}
+
+test('talk-back into a shared Ring call: one viewer at a time', () => {
+  const call = {},
+    first = {},
+    second = {}
+  assert.equal(takeTalkback(call, first, 0), true)
+  assert.equal(takeTalkback(call, second, 100), false, 'the other viewer is talking')
+  assert.equal(takeTalkback(call, first, 200), true)
+  assert.equal(takeTalkback(call, second, 200 + TALKBACK_IDLE_MS), true, 'the first went quiet')
+  assert.equal(takeTalkback(call, first, 300 + TALKBACK_IDLE_MS), false)
+  releaseTalkback(call, first) // not the talker: no effect
+  assert.equal(takeTalkback(call, first, 400 + TALKBACK_IDLE_MS), false)
+  releaseTalkback(call, second) // its live view stopped
+  assert.equal(takeTalkback(call, first, 500 + TALKBACK_IDLE_MS), true)
+  assert.equal(takeTalkback({}, second, 0), true, 'another call is separate')
+})

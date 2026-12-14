@@ -129,6 +129,29 @@ export function getReturnAudioPrepareStreamRequest(
   }
 }
 
+/**
+ * Which live view sends HomeKit's talk-back audio into a shared Ring call. Several HomeKit
+ * viewers can share one call (hksvLiveViewers, or without HKSV), and each has its own talk-back
+ * FFmpeg; mixing their RTP streams (each with its own SSRC, sequence and timestamps) into the
+ * call's one return track would garble the audio. So the first viewer to send keeps it until it
+ * stops, or until it has sent nothing for TALKBACK_IDLE_MS.
+ */
+const talkbackOwners = new WeakMap<object, { owner: object; lastPacketAt: number }>()
+export const TALKBACK_IDLE_MS = 2000
+
+/** Whether `viewer` may send talk-back audio into `call` now; takes the call if it is free. */
+export function takeTalkback(call: object, viewer: object, now = Date.now()) {
+  const current = talkbackOwners.get(call)
+  if (current && current.owner !== viewer && now - current.lastPacketAt < TALKBACK_IDLE_MS) return false
+  talkbackOwners.set(call, { owner: viewer, lastPacketAt: now })
+  return true
+}
+
+/** Frees `call`'s talk-back if `viewer` has it (its live view stopped). */
+export function releaseTalkback(call: object, viewer: object) {
+  if (talkbackOwners.get(call)?.owner === viewer) talkbackOwners.delete(call)
+}
+
 class StreamingSessionWrapper {
   audioSsrc = hap.CameraController.generateSynchronisationSource()
   videoSsrc = hap.CameraController.generateSynchronisationSource()
@@ -358,6 +381,8 @@ class StreamingSessionWrapper {
     let cameraSpeakerActive = false
     // used to send return audio from HomeKit to Ring
     const returnAudioTranscodedSplitter = new RtpSplitter(({ message }) => {
+        // another viewer of the same Ring call is talking: this one's audio is dropped
+        if (!takeTalkback(this.streamingSession, this)) return null
         if (!cameraSpeakerActive) {
           cameraSpeakerActive = true
           this.streamingSession.activateCameraSpeaker()
@@ -459,6 +484,7 @@ class StreamingSessionWrapper {
       returnAudioTranscoder.stop()
       returnAudioTranscodedSplitter.close()
       releaseReturnAudioFfmpeg()
+      releaseTalkback(this.streamingSession, this)
     })
 
     this.listenForAudioPackets(request)

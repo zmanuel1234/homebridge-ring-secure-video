@@ -27,6 +27,12 @@ export const ALARM_COMMAND_TIMEOUT_MS = 20_000
 // How long after ring-client-api reports a failure Ring may still report the new mode
 export const ALARM_MODE_GRACE_MS = 5000
 
+function describeAlarmError(error: unknown) {
+  if (error instanceof Error && error.message) return error.message
+  const status = (error as { response?: { status?: number } } | undefined)?.response?.status
+  return status ? `Ring returned HTTP ${status}` : String(error)
+}
+
 const alarmModeNames: Record<AlarmMode, string> = {
   all: 'armed (Away)',
   some: 'armed (Home)',
@@ -305,7 +311,11 @@ export class SecurityPanel extends BaseDeviceAccessory {
           },
         )
       await Promise.race([
-        modeReported,
+        // Ring's mode is already Off when a disarm stops an alarm, so its report says nothing:
+        // the command's own answer does (an error is caught below)
+        stopsAlarm ? command.then(() => undefined, (e: unknown) => {
+          commandError = e
+        }) : modeReported,
         commandFailed,
         after(ALARM_COMMAND_TIMEOUT_MS),
       ])
@@ -316,7 +326,9 @@ export class SecurityPanel extends BaseDeviceAccessory {
     }
 
     const reportedMode = this.device.data.mode as AlarmMode | undefined
-    if (reportedMode !== mode) {
+    if (stopsAlarm && commandError) {
+      logError(`Ring didn't take the disarm that would stop ${this.device.name}'s alarm: ${describeAlarmError(commandError)}`)
+    } else if (reportedMode !== mode) {
       logError(
         `Ring didn't change ${this.device.name} to ${alarmModeNames[mode]}: it is ${
           (reportedMode && alarmModeNames[reportedMode]) || 'in an unknown mode'

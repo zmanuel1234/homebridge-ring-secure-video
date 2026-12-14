@@ -169,6 +169,24 @@ for (const [label, data] of [
   })
 }
 
+test('a disarm to stop an alarm that Ring refuses is logged, and waits for its answer', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let refuse: (e: Error) => void = () => {}
+  const { panel, device, commands } = fakePanel('none', () => new Promise<void>((_, reject) => (refuse = reject)))
+  ;(device.onData as BehaviorSubject<object>).next({ mode: 'none', alarmInfo: { state: 'fire-alarm' } })
+  const done = panel.setTargetState(State.DISARM)
+  t.mock.timers.tick(ALARM_TARGET_SETTLE_MS)
+  await settle()
+  let finished = false
+  void done.then(() => (finished = true))
+  await settle()
+  assert.equal(finished, false, "Ring's mode (already Off) doesn't end the wait; the command's answer does")
+  refuse(new Error('Ring hub connection lost'))
+  await done
+  assert.deepEqual(commands, ['none'])
+  assert.deepEqual(errors(), ["Ring didn't take the disarm that would stop Alarm's alarm: Ring hub connection lost"])
+})
+
 test('Away while already Away during an alarm still sends nothing (only a disarm stops it)', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { panel, device, commands } = fakePanel('all')

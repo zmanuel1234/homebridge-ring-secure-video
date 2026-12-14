@@ -11,10 +11,14 @@ import {
   getRetryDelayMs,
   isPermanentRingError,
   isTransientLocationError,
+  PARTIAL_LOCATION_RETRIES,
   RingPlatform,
 } from '../src/ring-platform.js'
 import { getSessionRefreshSensorUuid } from '../src/session-refresh-sensor.js'
-import { config as settings, fake, internals, serviceOf } from './helpers.js'
+import { config as settings, fake, internals, ringCamera, serviceOf } from './helpers.js'
+
+const ringCameraFor = (id: number) =>
+  ringCamera({ id, device_id: `cam${id}`, description: 'Porch', kind: 'stickup_cam_v4', settings: {} }, false)
 
 setHap(hapNodejs)
 
@@ -249,6 +253,28 @@ test('a location with a Ring server error is retried; one that fails for good is
   await noHub.platform.connectWithRetry()
   assert.deepEqual(noHub.calls.registered.map((a) => a.displayName), ['Front Door Sensor'], 'the others are set up at once')
   assert.equal(noHub.calls.created, 1)
+})
+
+test('a location that keeps failing with a server error stops holding up the others after 3 retries', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const location = fakeRingLocation()
+  const serverError = Object.assign(new Error(''), { response: { status: 503 } })
+  const { platform, log, calls } = platformWith([
+    fakeLocation('Cabin', () => Promise.reject(serverError)),
+    fakeLocation('Home', async () => [contactSensor('good', 'Front Door Sensor', location)]),
+  ])
+  const flush = async () => {
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve))
+  }
+  await platform.connectWithRetry()
+  for (const delay of [30_000, 60_000, 120_000]) {
+    assert.deepEqual([...calls.registered], [])
+    t.mock.timers.tick(delay)
+    await flush()
+  }
+  assert.equal(calls.created, 1 + PARTIAL_LOCATION_RETRIES)
+  assert.deepEqual(calls.registered.map((a) => a.displayName), ['Front Door Sensor'], 'set up after 3.5 min')
+  assert.ok(log.errors.some((e) => e.includes('location "Cabin": Ring returned HTTP 503. Restart Homebridge to try again')))
 })
 
 test('transient location errors: Ring 408, 429, 5xx (also as a cause), or no devices in time', () => {
@@ -622,4 +648,37 @@ test("hideDeviceIds also takes homebridge-ring's id for a Ring Intercom Video", 
     await platform.connectWithRetry()
     assert.equal(created, expectCreated, label)
   }
+})
+
+test("with externalCameraIdSalt, homebridge-ring's unsalted camera id in hideDeviceIds doesn't hide the camera", async () => {
+  // The salt keeps the camera apart from the id homebridge-ring gives it; a hide list may hold
+  // that id on purpose (an existing setup with the salt set), so it must not start hiding it.
+  const camera = ringCameraFor(9)
+  const location = { ...fakeLocation('Home', async () => []), cameras: [camera] }
+  for (const [label, hidden, expectCreated] of [
+    ['not hidden', [], 1],
+    ["homebridge-ring's unsalted id", [hapNodejs.uuid.generate('9camera')], 1],
+    ["this plugin's salted id", [hapNodejs.uuid.generate('9camera-salt1')], 0],
+  ] as const) {
+    const { platform } = platformWith([location], [], {
+      config: { hideDeviceIds: hidden, externalCameraIdSalt: 'salt1' },
+    })
+    let created = 0
+    internals<{ accessoryFactory: () => unknown }>(platform).accessoryFactory = () => () => {
+      created++
+    }
+    await platform.connectWithRetry()
+    assert.equal(created, expectCreated, label)
+  }
+  camera.disconnect()
+})
+
+test('an invalid hksvLiveViewers or motionClearSeconds is logged once at start; valid ones are not', () => {
+  const bad = platformWith([], [], { config: { hksvLiveViewers: 'lots', motionClearSeconds: -5 } })
+  assert.deepEqual(bad.log.warnings, [
+    'hksvLiveViewers "lots" is not valid; using 1',
+    'motionClearSeconds -5 is not valid; using 30',
+  ])
+  const good = platformWith([], [], { config: { hksvLiveViewers: 3, motionClearSeconds: 65 } })
+  assert.deepEqual(good.log.warnings, [])
 })

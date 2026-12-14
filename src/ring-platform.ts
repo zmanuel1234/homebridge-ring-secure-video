@@ -41,8 +41,8 @@ import { MultiLevelSwitch } from './multi-level-switch.js'
 import { Fan } from './fan.js'
 import { Outlet } from './outlet.js'
 import { Switch } from './switch.js'
-import { Camera } from './camera.js'
-import { shutDownCameraSources } from './camera-source.js'
+import { Camera, getMotionWatchdogMs } from './camera.js'
+import { getLiveViewerLimit, shutDownCameraSources } from './camera-source.js'
 import {
   PushHealthMonitor,
   type PushRecoveryState,
@@ -149,7 +149,7 @@ interface HapDevice {
   id: string
   /**
    * The id homebridge-ring gives the same device, where this plugin's differs (Ring Intercom
-   * Video, and cameras with externalCameraIdSalt), so hideDeviceIds copied from it still apply.
+   * Video), so hideDeviceIds copied from it still apply.
    */
   homebridgeRingId?: string
   name: string
@@ -446,6 +446,13 @@ export function isPermanentRingError(error: unknown) {
   return describeError(error).includes('too old to support')
 }
 
+/**
+ * How many times connecting is retried because one location's devices couldn't be loaded for a
+ * reason that may pass, while others loaded (30 s, 1 min, 2 min: 3.5 min in all). After that,
+ * the locations that load are set up, and the failed one waits for a restart.
+ */
+export const PARTIAL_LOCATION_RETRIES = 3
+
 /** Ring sent a location's devices too late (see getDevicesInTime). */
 class DevicesTimeoutError extends Error {
   override name = 'DevicesTimeoutError'
@@ -492,7 +499,8 @@ function markNotResponding(accessory: PlatformAccessory) {
 /**
  * How long Ring may take to send a location's devices when the plugin connects (usually a few
  * seconds). Without a limit, a location whose connection Ring never answers would hold up every
- * other location, and the retries, until Homebridge restarts.
+ * other location until Homebridge restarts; with it, connecting is retried a few times
+ * (PARTIAL_LOCATION_RETRIES) and then the other locations are set up.
  */
 export const GET_DEVICES_TIMEOUT_MS = 60_000
 
@@ -610,6 +618,15 @@ export class RingPlatform implements DynamicPlatformPlugin {
     logInfo(
       `Media profile ${media.profile}: recordingConcurrency=${media.recording.maxConcurrentRecordings}, codec=${media.recording.codec}`,
     )
+    // A hand-edited value the settings form wouldn't allow: said once, the default is used
+    for (const [key, valid, fallback] of [
+      ['hksvLiveViewers', getLiveViewerLimit(config, true) === config.hksvLiveViewers, '1'],
+      ['motionClearSeconds', getMotionWatchdogMs(config) === (config.motionClearSeconds as number) * 1000, '30'],
+    ] as const) {
+      if (config[key] !== undefined && !valid) {
+        this.log.warn(`${key} ${JSON.stringify(config[key])} is not valid; using ${fallback}`)
+      }
+    }
 
     this.api.on('shutdown', () => {
       this.shuttingDown = true
@@ -817,6 +834,7 @@ export class RingPlatform implements DynamicPlatformPlugin {
    * were being set up (which would set them up twice), and anything after shutdown.
    */
   async connectWithRetry(attempt = 0): Promise<void> {
+    this.connectAttempt = attempt
     if (attempt === 0) {
       this.connectGraceTimer = setTimeout(() => this.markCachedNotResponding(), CONNECT_GRACE_MS)
       this.connectGraceTimer.unref?.()
@@ -872,6 +890,9 @@ export class RingPlatform implements DynamicPlatformPlugin {
     this.log.debug('%j', accessory)
     this.homebridgeAccessories[accessory.UUID] = accessory
   }
+
+  // Which attempt of connectWithRetry is running (0: the first), for connectToApi
+  private connectAttempt = 0
 
   async connectToApi() {
     const { api, config } = this,
@@ -987,7 +1008,9 @@ export class RingPlatform implements DynamicPlatformPlugin {
       if (failures.length && failures.length === loaded.length) {
         throw failures[0].reason
       }
-      if (transient) {
+      // Only for the first few attempts: a location that keeps failing must not keep the
+      // others (their alarm included) offline for good, so after that they are set up.
+      if (transient && this.connectAttempt < PARTIAL_LOCATION_RETRIES) {
         throw new Error(
           `the devices of location "${transient.location.name}" could not be loaded: ${describeError(transient.reason)}`,
           { cause: transient.reason },
@@ -1061,10 +1084,9 @@ export class RingPlatform implements DynamicPlatformPlugin {
                 cameraIdDifferentiator +
                 cameraIdentitySalt +
                 accessoryIdSuffix,
-              homebridgeRingId:
-                isIntercomVideo || cameraIdentitySalt
-                  ? device.id.toString() + (isCamera ? 'camera' : '') + accessoryIdSuffix
-                  : undefined,
+              // Not for cameras with externalCameraIdSalt: the salt is there to keep them apart
+              // from the id homebridge-ring gives them, which hideDeviceIds may hold on purpose.
+              homebridgeRingId: isIntercomVideo ? device.id.toString() + accessoryIdSuffix : undefined,
               name: device.name + accessoryNameSuffix,
               createAccessory,
             }
