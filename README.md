@@ -11,9 +11,12 @@
 [![Sponsor](https://img.shields.io/badge/Sponsor-zmanuel1234-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/zmanuel1234)
 [![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-zmanuel-FFDD00?logo=buymeacoffee&logoColor=black)](https://www.buymeacoffee.com/zmanuel)
 
-`homebridge-ring-secure-video` is a Homebridge platform plugin for Ring devices (alarm, sensors,
-locks, lights, cameras and doorbells), with HomeKit Secure Video (HKSV) recording for Ring cameras.
-It is meant to replace `homebridge-ring` on its own: one plugin, one Ring sign-in.
+`homebridge-ring-secure-video` builds on [`homebridge-ring`](https://github.com/dgreif/ring), the
+original, verified Ring plugin by Dusty Greif, and adds HomeKit Secure Video (HKSV) recording for
+Ring cameras and doorbells. It keeps homebridge-ring's support for the alarm, sensors, locks,
+lights, cameras and doorbells, with the same settings, so everything comes from one Ring sign-in.
+If you don't need HKSV recording or the other additions below, `homebridge-ring` remains a great
+choice.
 
 ## What it adds to homebridge-ring
 
@@ -68,15 +71,20 @@ trinityhades.**
 | `sessionRefreshSensor` | Adds a "Ring Session Refreshed" contact sensor that opens after an automatic session refresh (10 s after the Home app is connected to it, within 3 minutes) and stays open for a day, also across restarts (which don't notify again). Turn on its notifications in the Home app (needs a home hub) to be told when to remove the older `homebridge-ring-secure-video` entry from Authorized Client Devices. Needs `automaticSessionRefresh`. Off by default |
 | `restartBridgeWithoutHomeKitMinutes` | Minutes (10 to 1440) without any HomeKit connection to the bridge after which a child bridge restarts by itself, as restarting it by hand does, so that the home hub connects again (see [The Home app shows the Ring accessories as "No Response"](#the-home-app-shows-the-ring-accessories-as-no-response)). Needs a home hub (it acts only once the hub's connection has been seen), a child bridge, and Linux (as on a Raspberry Pi). Not during a recording or live view, at most once an hour, and no more after 2 restarts in a row that brought no connection, until one comes. Off by default |
 | `disableHksvOnBattery` | Disables HKSV on cameras running on battery to reduce battery/network usage; wired battery models keep it. On by default |
+| `hksvLiveViewers` | How many HomeKit devices can watch one camera's live view at once, for cameras with HKSV on (1–10, default 1). Viewers share one Ring call; each adds two small FFmpeg processes for its audio on the Homebridge host (video isn't re-encoded). With several viewers, talk-back comes from one at a time. Cameras without HKSV allow 10, as homebridge-ring does |
 | `homeKitAccessoryTag` | Appends a tag to accessory names and HomeKit IDs so the same Ring device can be exposed as a distinct HomeKit accessory for debugging/testing |
 | `hideDoorbellSwitch` / `hideCameraMotionSensor` / `hideCameraSirenSwitch` | Hides specific HomeKit-exposed services |
 | `cameraMotionNotificationSensor` | Adds a separate "<camera> Motion" sensor per camera for instant motion notifications (see below) |
-| `doorbellPressMotion` | For Ring doorbells with HKSV recording on: a press also turns on the camera's motion for 30 seconds, so HKSV records the visitor even when Ring reported no motion (during a live view, or a quick press-and-leave). One recording per visit, not two. Notifications and automations on the camera's motion sensor also see it; the separate notification sensor does not. No effect with `hideCameraMotionSensor`. Off by default |
+| `doorbellPressMotion` | For Ring doorbells with HKSV recording on: a press also turns on the camera's motion for as long as `motionClearSeconds` (30 seconds by default), so HKSV records the visitor even when Ring reported no motion (during a live view, or a quick press-and-leave). One recording per visit, not two. Notifications and automations on the camera's motion sensor also see it; the separate notification sensor does not. No effect with `hideCameraMotionSensor`. Off by default |
+| `motionClearSeconds` | Seconds a camera's motion stays on after Ring's last motion alert (10–300, default 30). homebridge-ring keeps it on about 65 seconds, until Ring's alert expires; a shorter time lets HKSV start a new recording sooner, and "no motion for…" automations run sooner |
 | `alarmModeChangeDelaySeconds` | Seconds an alarm mode chosen in HomeKit must stay unchanged before it is sent to Ring (0–5, default 1). A slider in a HomeKit app passes other modes on the way (Off to Home passes Away); only the mode it settles on is sent. A shorter delay shows the change sooner, but a slow drag could then send a mode passed on the way, such as Away. `0` sends each mode at once |
+| `hideDeviceIds` | HomeKit IDs of devices to leave out of HomeKit (logged at every start). IDs copied from a `homebridge-ring` setup work too, except for cameras when `externalCameraIdSalt` is set |
 | `showPanicButtons` | Adds panic switches (use with caution) |
 | `ffmpegPath` | Override FFmpeg binary path |
 | `debug` | Enables additional logging |
 | `disableLogs` | Disables plugin logging |
+
+Setting the alarm to Off from HomeKit (the Home app, Siri, or an automation or scene) also stops a fire, CO or panic alarm, or the siren, going off while the alarm is already disarmed, as with `homebridge-ring`.
 
 ## Media configuration
 
@@ -116,9 +124,10 @@ Without `media.profile`, the profile is `adaptive`, so a config that only had
 
 ## Installation
 
-If you use `homebridge-ring` or `homebridge-ring-hksv`, remove or disable it first: this plugin
-exposes the same Ring devices, and with both running each device shows up twice in the Home app
-and both answer Ring's events. The settings have the same names, so your `homebridge-ring`
+Use one Ring plugin per Homebridge: this plugin includes homebridge-ring's devices, so if you
+already use `homebridge-ring` or `homebridge-ring-hksv`, disable it before enabling this one.
+With both running, each device would show up twice in the Home app and both would answer Ring's
+events. The settings have the same names, so your `homebridge-ring`
 settings and refresh token can be copied into this plugin's platform block (keeping
 `"platform": "Ring Secure Video"`, not `homebridge-ring`'s `"Ring"`).
 

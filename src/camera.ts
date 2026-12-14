@@ -25,7 +25,20 @@ import { combineLatest, defer, EMPTY, firstValueFrom, merge, of, timer } from 'r
 import type { Observable, Subscription } from 'rxjs'
 import type { PushHealthReporter } from './push-health.js'
 
+/** How long a camera's motion stays on after its last motion event, unless motionClearSeconds sets it. */
 export const MOTION_WATCHDOG_MS = 30_000
+
+/**
+ * motionClearSeconds (10 to 300, 30 by default). homebridge-ring keeps motion on until Ring's
+ * alert expires, about 65 s; 30 s lets HomeKit Secure Video start a new recording sooner.
+ */
+export function isValidMotionClearSeconds(seconds: unknown): seconds is number {
+  return typeof seconds === 'number' && Number.isFinite(seconds) && seconds >= 10 && seconds <= 300
+}
+
+export function getMotionWatchdogMs({ motionClearSeconds: seconds }: Pick<RingPlatformConfig, 'motionClearSeconds'>) {
+  return isValidMotionClearSeconds(seconds) ? Math.round(seconds * 1000) : MOTION_WATCHDOG_MS
+}
 /** How long a battery camera's late snapshot is waited for, in the background, after an event. */
 export const SNAPSHOT_NOTIFICATION_WAIT_MS = 10_000
 /** How long an event waits for its snapshot on a camera whose snapshot notifications come. */
@@ -421,8 +434,11 @@ export class Camera extends BaseDataAccessory<RingCamera> {
         config.doorbellPressMotion &&
         device.isDoorbot &&
         isHksvEnabled(config, device.operatingOnBattery)
-          ? addDoorbellPressMotion(this.motionDetected, device.onDoorbellPressed, () =>
-            logInfo(`${device.name}: doorbell press sent to HomeKit as motion (doorbellPressMotion)`),
+          ? addDoorbellPressMotion(
+            this.motionDetected,
+            device.onDoorbellPressed,
+            () => logInfo(`${device.name}: doorbell press sent to HomeKit as motion (doorbellPressMotion)`),
+            getMotionWatchdogMs(config),
           )
           : this.motionDetected
       this.registerObservableCharacteristic({
@@ -475,6 +491,7 @@ export class Camera extends BaseDataAccessory<RingCamera> {
 
     if (device.hasLight && !config.hideCameraLight) {
       const lightTargetTimer = new TargetValueTimer<boolean>()
+      let lightRequestId = 0
       this.registerCharacteristic({
         characteristicType: Characteristic.On,
         serviceType: Service.Lightbulb,
@@ -485,10 +502,17 @@ export class Camera extends BaseDataAccessory<RingCamera> {
 
           return value
         },
-        setValue: (value: boolean) => {
+        setValue: async (value: boolean) => {
+          const requestId = ++lightRequestId
           // Allow 30 seconds for the light value to update in our status updates from Ring
           lightTargetTimer.setTarget(value, 30000)
-          return device.setLight(value)
+          try {
+            return await device.setLight(value)
+          } catch (e) {
+            // Ring failed it: Ring's state is shown again at once, unless a newer request came
+            if (requestId === lightRequestId) lightTargetTimer.reset()
+            throw e
+          }
         },
         requestUpdate: () => device.requestUpdate(),
       })
@@ -584,13 +608,16 @@ export class Camera extends BaseDataAccessory<RingCamera> {
   private getMotionDetectedObservable(): Observable<boolean> {
     const pushMotionEvents = getPushMotionEvents(this.device)
 
+    const watchdogMs = getMotionWatchdogMs(this.config)
+
     if (this.config.enableCameraMotionHistory === false) {
-      return addMotionWatchdog(pushMotionEvents)
+      return addMotionWatchdog(pushMotionEvents, watchdogMs)
     }
 
     const pollSeconds = Math.max(this.config.cameraStatusPollingSeconds ?? 20, 10)
     return addMotionWatchdog(
       merge(pushMotionEvents, getHistoryMotionEvents(this.device, pollSeconds, this.pushHealth)),
+      watchdogMs,
     )
   }
 

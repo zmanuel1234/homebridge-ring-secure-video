@@ -27,6 +27,12 @@ export const ALARM_COMMAND_TIMEOUT_MS = 20_000
 // How long after ring-client-api reports a failure Ring may still report the new mode
 export const ALARM_MODE_GRACE_MS = 5000
 
+function describeAlarmError(error: unknown) {
+  if (error instanceof Error && error.message) return error.message
+  const status = (error as { response?: { status?: number } } | undefined)?.response?.status
+  return status ? `Ring returned HTTP ${status}` : String(error)
+}
+
 const alarmModeNames: Record<AlarmMode, string> = {
   all: 'armed (Away)',
   some: 'armed (Home)',
@@ -240,14 +246,23 @@ export class SecurityPanel extends BaseDeviceAccessory {
     const mode: AlarmMode =
       state === State.AWAY_ARM ? 'all' : state === State.DISARM ? 'none' : 'some'
 
-    // Ring sends no update when the mode doesn't change, so a command would never be confirmed
-    if (!bypass && this.device.data.mode === mode) {
+    // Ring sends no update when the mode doesn't change, so a command would never be confirmed.
+    // Except a disarm while an alarm is going off (fire, CO, a panic button, or the siren while
+    // disarmed): it is sent anyway, since it is how HomeKit stops the alarm, as homebridge-ring
+    // (which always sends the command) allows.
+    const { alarmInfo, siren } = this.device.data,
+      stopsAlarm = mode === 'none' && (Boolean(alarmInfo) || siren?.state === 'on'),
+      // Only then does Ring's mode report say nothing about the command (it is already Off);
+      // an armed alarm going off reports the change to Off as any disarm does
+      stopsAlarmWhileOff = stopsAlarm && this.device.data.mode === 'none'
+    if (!bypass && this.device.data.mode === mode && !stopsAlarm) {
       logInfo(`${this.device.name} is already ${alarmModeNames[mode]}`)
       this.showRingAlarmState(request)
       return
     }
 
-    let commandError: unknown
+    let commandError: unknown,
+      commandAnswered = false
     try {
       const bypassContactSensors = bypass
           ? (await location.getDevices()).filter((device) => {
@@ -268,7 +283,7 @@ export class SecurityPanel extends BaseDeviceAccessory {
         logInfo(`Arming (Away) ${this.device.name}${bypassLog}`)
         command = location.armAway(bypassSensorZids)
       } else if (mode === 'none') {
-        logInfo(`Disarming ${this.device.name}`)
+        logInfo(`Disarming ${this.device.name}${stopsAlarm ? ' to stop its alarm' : ''}`)
         command = location.disarm()
       } else {
         logInfo(`Arming (Home) ${this.device.name}${bypassLog}`)
@@ -300,7 +315,19 @@ export class SecurityPanel extends BaseDeviceAccessory {
           },
         )
       await Promise.race([
-        modeReported,
+        // Ring's mode is already Off when a disarm stops an alarm, so its report says nothing:
+        // the command's own answer does (an error is caught below)
+        stopsAlarmWhileOff
+          ? command.then(
+            () => {
+              commandAnswered = true
+            },
+            (e: unknown) => {
+              commandAnswered = true
+              commandError = e
+            },
+          )
+          : modeReported,
         commandFailed,
         after(ALARM_COMMAND_TIMEOUT_MS),
       ])
@@ -311,7 +338,13 @@ export class SecurityPanel extends BaseDeviceAccessory {
     }
 
     const reportedMode = this.device.data.mode as AlarmMode | undefined
-    if (reportedMode !== mode) {
+    if (stopsAlarmWhileOff && (commandError || !commandAnswered)) {
+      logError(
+        `Ring didn't take the disarm that would stop ${this.device.name}'s alarm: ${
+          commandError ? describeAlarmError(commandError) : `no answer within ${ALARM_COMMAND_TIMEOUT_MS / 1000} s`
+        }`,
+      )
+    } else if (reportedMode !== mode) {
       logError(
         `Ring didn't change ${this.device.name} to ${alarmModeNames[mode]}: it is ${
           (reportedMode && alarmModeNames[reportedMode]) || 'in an unknown mode'

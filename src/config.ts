@@ -48,6 +48,10 @@ export interface RingPlatformConfig extends RingApiOptions {
   /** Minutes without a HomeKit connection after which a child bridge restarts (unset: never). */
   restartBridgeWithoutHomeKitMinutes?: number
   doorbellPressMotion?: boolean
+  /** Seconds a camera's motion stays on after its last motion event (10 to 300, 30 by default). */
+  motionClearSeconds?: number
+  /** Live views of one camera at once with HKSV on (1 to 10, 1 by default). */
+  hksvLiveViewers?: number
   enableCameraMotionHistory?: boolean
   disableHksvOnBattery?: boolean
   /**

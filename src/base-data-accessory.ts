@@ -74,7 +74,9 @@ export abstract class BaseDataAccessory<
     // Ring acted on the request would show the old value for a moment)
     let setValueShownUntil = 0,
       setValueShownTimer: ReturnType<typeof setTimeout> | undefined,
-      setValueRequested: CharacteristicValue | undefined
+      setValueRequested: CharacteristicValue | undefined,
+      // counts HomeKit's writes, so a failure only undoes the newest one
+      setRequestId = 0
     const endSetValueHold = () => {
       setValueShownUntil = 0
       clearTimeout(setValueShownTimer)
@@ -96,6 +98,21 @@ export abstract class BaseDataAccessory<
           logError(e)
         }
       }, holdMs)
+    }
+
+    // A write Ring (or the Ring hub) failed: shows Ring's last reported value again at once,
+    // instead of the request for up to SET_VALUE_SHOWN_MS, unless a newer write came meanwhile
+    // (as homebridge-ring 15, dgreif/ring#1938)
+    const setValueFailed = (requestId: number, error: unknown) => {
+      logError(error)
+      if (requestId !== setRequestId) return
+      endSetValueHold()
+      try {
+        const value = getValue(device.data)
+        if (value !== undefined) onValue.next(value)
+      } catch (e) {
+        logError(e)
+      }
     }
 
     if (requestUpdate) {
@@ -125,6 +142,7 @@ export abstract class BaseDataAccessory<
           newValue: CharacteristicValue,
           callback: CharacteristicSetCallback,
         ) => {
+          setRequestId++
           if (trackSetValue) {
             // held until Ring has had as long to report it as an undebounced value
             holdSetValue(newValue, setValueDebounceTime + SET_VALUE_SHOWN_MS)
@@ -139,9 +157,10 @@ export abstract class BaseDataAccessory<
       onValueToSet
         .pipe(debounceTime(setValueDebounceTime))
         .subscribe((value) => {
+          const requestId = setRequestId
           Promise.resolve()
             .then(() => setValue(value))
-            .catch(logError)
+            .catch((e: unknown) => setValueFailed(requestId, e))
         })
     } else if (setValue) {
       characteristic.on(
@@ -150,10 +169,17 @@ export abstract class BaseDataAccessory<
           newValue: CharacteristicValue,
           callback: CharacteristicSetCallback,
         ) => {
+          const requestId = ++setRequestId
           if (trackSetValue) {
             holdSetValue(newValue, SET_VALUE_SHOWN_MS)
+          } else {
+            // shown as requested, so that a failure's restore below is a change HomeKit gets
+            onValue.next(newValue)
           }
-          Promise.resolve(setValue(newValue as V)).catch(logError) // checked by HAP, as above
+          // HAP checked the value against the characteristic's format, as above
+          Promise.resolve()
+            .then(() => setValue(newValue as V))
+            .catch((e: unknown) => setValueFailed(requestId, e))
           callback()
         },
       )

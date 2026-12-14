@@ -384,9 +384,10 @@ export class Intercom extends BaseDataAccessory<RingIntercom> {
       onValue: onDoorbellPressed,
     })
 
-    // Programmable Switch Service — only for audio-only intercom; the video
-    // variant already exposes Service.Doorbell which covers this.
-    if (!isIntercomVideo) {
+    // Programmable Switch Service, for automations on a press, as homebridge-ring has on every
+    // intercom. The video variant is shown as a doorbell camera, so like cameras it follows
+    // hideDoorbellSwitch.
+    if (!isIntercomVideo || !config.hideDoorbellSwitch) {
       const programableSwitchService = this.getService(
         Service.StatelessProgrammableSwitch,
       )

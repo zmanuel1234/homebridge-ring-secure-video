@@ -129,6 +129,52 @@ export function getReturnAudioPrepareStreamRequest(
   }
 }
 
+/**
+ * Which live view sends HomeKit's talk-back audio into a shared Ring call. Several HomeKit
+ * viewers can share one call (hksvLiveViewers, or without HKSV), and each has its own talk-back
+ * FFmpeg; mixing their RTP streams (each with its own SSRC, sequence and timestamps) into the
+ * call's one return track would garble the audio. So the first viewer to send keeps it until it
+ * stops, or until it has sent nothing for TALKBACK_IDLE_MS.
+ */
+const talkbackOwners = new WeakMap<object, { owner: object; lastPacketAt: number }>()
+export const TALKBACK_IDLE_MS = 2000
+
+/** Whether `viewer` may send talk-back audio into `call` now; takes the call if it is free. */
+export function takeTalkback(call: object, viewer: object, now = Date.now()) {
+  const current = talkbackOwners.get(call)
+  if (current && current.owner !== viewer && now - current.lastPacketAt < TALKBACK_IDLE_MS) return false
+  talkbackOwners.set(call, { owner: viewer, lastPacketAt: now })
+  return true
+}
+
+/**
+ * One talk-back packet (Opus RTP from the viewer's talk-back FFmpeg) into the Ring call, unless
+ * another viewer of the same call has the talk-back (see takeTalkback).
+ */
+export function sendTalkbackPacket(
+  call: Pick<StreamingSession, 'activateCameraSpeaker' | 'sendAudioPacket'>,
+  viewer: object,
+  state: { speakerActive: boolean },
+  message: Buffer,
+) {
+  if (!takeTalkback(call, viewer)) return
+  if (!state.speakerActive) {
+    state.speakerActive = true
+    call.activateCameraSpeaker()
+  }
+  // deserialize and send to Ring - werift will handle encryption and other header params
+  try {
+    call.sendAudioPacket(RtpPacket.deSerialize(message))
+  } catch {
+    // deSerialize will sometimes fail, but the errors can be ignored
+  }
+}
+
+/** Frees `call`'s talk-back if `viewer` has it (its live view stopped). */
+export function releaseTalkback(call: object, viewer: object) {
+  if (talkbackOwners.get(call)?.owner === viewer) talkbackOwners.delete(call)
+}
+
 class StreamingSessionWrapper {
   audioSsrc = hap.CameraController.generateSynchronisationSource()
   videoSsrc = hap.CameraController.generateSynchronisationSource()
@@ -355,22 +401,10 @@ class StreamingSessionWrapper {
 
     this.pipelineStops.push(() => transcoder.stop())
 
-    let cameraSpeakerActive = false
+    const talkback = { speakerActive: false }
     // used to send return audio from HomeKit to Ring
     const returnAudioTranscodedSplitter = new RtpSplitter(({ message }) => {
-        if (!cameraSpeakerActive) {
-          cameraSpeakerActive = true
-          this.streamingSession.activateCameraSpeaker()
-        }
-
-        // deserialize and send to Ring - werift will handle encryption and other header params
-        try {
-          const rtp: RtpPacket | undefined = RtpPacket.deSerialize(message)
-          this.streamingSession.sendAudioPacket(rtp)
-        } catch {
-          // deSerialize will sometimes fail, but the errors can be ignored
-        }
-
+        sendTalkbackPacket(this.streamingSession, this, talkback, message)
         return null
       })
     // Port first, so a failure here leaves nothing counted or open.
@@ -459,6 +493,7 @@ class StreamingSessionWrapper {
       returnAudioTranscoder.stop()
       returnAudioTranscodedSplitter.close()
       releaseReturnAudioFfmpeg()
+      releaseTalkback(this.streamingSession, this)
     })
 
     this.listenForAudioPackets(request)
@@ -576,6 +611,25 @@ export function isHksvEnabled(
   )
 }
 
+/** Live viewers per camera with HKSV off, as homebridge-ring allows. */
+export const LIVE_VIEWERS_WITHOUT_HKSV = 10
+
+/**
+ * How many live views of one camera HomeKit may have at once. With HKSV on, hksvLiveViewers (1
+ * to 10, 1 by default: each viewer has its own FFmpeg on the Homebridge host, sharing one Ring
+ * call); with it off, 10, as homebridge-ring.
+ */
+export function getLiveViewerLimit(
+  config: Pick<RingPlatformConfig, 'hksvLiveViewers'>,
+  hksvEnabled: boolean,
+) {
+  if (!hksvEnabled) return LIVE_VIEWERS_WITHOUT_HKSV
+  const viewers = config.hksvLiveViewers
+  return typeof viewers === 'number' && Number.isInteger(viewers) && viewers >= 1 && viewers <= 10
+    ? viewers
+    : 1
+}
+
 /** Every camera's source, so they can all be stopped when Homebridge shuts down. */
 const cameraSources = new Set<CameraSource>()
 
@@ -619,7 +673,7 @@ export class CameraSource
     const enableHksv = isHksvEnabled(config, ringCamera.operatingOnBattery)
 
     const controllerOptions: CameraControllerOptions = {
-      cameraStreamCount: enableHksv ? 1 : 10,
+      cameraStreamCount: getLiveViewerLimit(config, enableHksv),
       delegate: this,
       streamingOptions: {
         supportedCryptoSuites: [SRTPCryptoSuites.AES_CM_128_HMAC_SHA1_80],
@@ -966,7 +1020,7 @@ export class CameraSource
       // A session that stops by itself (HomeKit stopped sending, or Ring ended the call) leaves
       // the list too, and HomeKit is told it ended: it doesn't always send its stop request
       // then, and until it does, the camera counts as busy for other viewers (with HKSV on, a
-      // camera allows one live view). Stops HomeKit asked for take it out of the list first.
+      // camera allows hksvLiveViewers live views, 1 by default). Stops HomeKit asked for take it out of the list first.
       // During a start request, the error answer tells HomeKit instead (telling it twice could
       // close another viewer's newly set up session).
       session.onStopped = () => {
