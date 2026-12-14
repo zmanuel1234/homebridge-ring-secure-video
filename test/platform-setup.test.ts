@@ -10,6 +10,7 @@ import {
   GET_DEVICES_TIMEOUT_MS,
   getRetryDelayMs,
   isPermanentRingError,
+  isTransientLocationError,
   RingPlatform,
 } from '../src/ring-platform.js'
 import { getSessionRefreshSensorUuid } from '../src/session-refresh-sensor.js'
@@ -164,13 +165,13 @@ test("a device that fails keeps its HomeKit accessory instead of it being remove
   assert.deepEqual(calls.unregistered.map((a) => a.displayName), ['Removed Sensor'])
 })
 
-test('a location that fails to load keeps all cached accessories and does not stop other locations', async () => {
+test('a location that fails to load for good keeps all cached accessories and does not stop other locations', async () => {
   const location = fakeRingLocation(),
     cached = new PlatformAccessory('Garage Sensor', hapNodejs.uuid.generate('garage'))
   const { platform, log, calls } = platformWith(
     [
       fakeLocation('Cabin', async () => {
-        throw new Error('Ring returned 500')
+        throw new Error('No assets (alarm hubs or beam bridges) found for location Cabin')
       }),
       fakeLocation('Home', async () => [contactSensor('good', 'Front Door Sensor', location)]),
     ],
@@ -181,7 +182,7 @@ test('a location that fails to load keeps all cached accessories and does not st
 
   assert.deepEqual(calls.registered.map((a) => a.displayName), ['Front Door Sensor'])
   assert.deepEqual(calls.unregistered, [], 'nothing is removed as stale')
-  assert.ok(log.errors.some((e) => e.includes('location "Cabin": Ring returned 500')))
+  assert.ok(log.errors.some((e) => e.includes('location "Cabin": No assets')))
 })
 
 test('a location whose connection failed once is not asked again (Ring would never answer)', async () => {
@@ -200,25 +201,66 @@ test('a location whose connection failed once is not asked again (Ring would nev
   assert.equal(calls, 1)
 })
 
-test("a location Ring never sends devices for doesn't hold up the others", async (t) => {
+test("a location Ring never sends devices for is retried with a new connection, as homebridge-ring retries", async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const location = fakeRingLocation()
+  let cabinCalls = 0
   const { platform, log, calls } = platformWith([
-    fakeLocation('Cabin', () => new Promise(() => {})),
+    fakeLocation('Cabin', () =>
+      ++cabinCalls === 1 ? new Promise(() => {}) : Promise.resolve([contactSensor('cabin', 'Cabin Door', location)]),
+    ),
     fakeLocation('Home', async () => [contactSensor('good', 'Front Door Sensor', location)]),
   ])
 
-  const connecting = platform.connectToApi()
+  const connecting = platform.connectWithRetry()
   await new Promise((resolve) => setImmediate(resolve))
-  // a copy: deepEqual would narrow the list itself to an empty one for the rest of the test
-  assert.deepEqual([...calls.registered], [], 'waits for Ring meanwhile')
   t.mock.timers.tick(GET_DEVICES_TIMEOUT_MS)
   await connecting
-
-  assert.deepEqual(calls.registered.map((a) => a.displayName), ['Front Door Sensor'])
+  // a copy: deepEqual would narrow the list itself to an empty one for the rest of the test
+  assert.deepEqual([...calls.registered], [], 'nothing set up yet')
   assert.ok(
-    log.errors.some((e) => e.includes('location "Cabin": Ring sent no devices for location "Cabin" within 60 s')),
+    log.errors.some((e) => e.includes('location "Cabin" could not be loaded: Ring sent no devices for location "Cabin" within 60 s')),
   )
+  assert.equal(calls.disconnects, 1)
+
+  t.mock.timers.tick(30_000)
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(calls.created, 2)
+  assert.deepEqual(calls.registered.map((a) => a.displayName).sort(), ['Cabin Door', 'Front Door Sensor'])
+})
+
+test('a location with a Ring server error is retried; one that fails for good is not', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const location = fakeRingLocation()
+  const serverError = Object.assign(new Error(''), { response: { status: 503 } })
+  const flaky = platformWith([
+    fakeLocation('Cabin', () => Promise.reject(serverError)),
+    fakeLocation('Home', async () => [contactSensor('good', 'Front Door Sensor', location)]),
+  ])
+  await flaky.platform.connectWithRetry()
+  assert.deepEqual([...flaky.calls.registered], [])
+  assert.match(String(flaky.log.errors.at(-1)), /location "Cabin" could not be loaded: Ring returned HTTP 503\)\. Trying again in 30 s/)
+  flaky.events.shutdown()
+
+  const noHub = platformWith([
+    fakeLocation('Cabin', () => Promise.reject(new Error('No assets (alarm hubs or beam bridges) found for location Cabin'))),
+    fakeLocation('Home', async () => [contactSensor('good', 'Front Door Sensor', location)]),
+  ])
+  await noHub.platform.connectWithRetry()
+  assert.deepEqual(noHub.calls.registered.map((a) => a.displayName), ['Front Door Sensor'], 'the others are set up at once')
+  assert.equal(noHub.calls.created, 1)
+})
+
+test('transient location errors: Ring 408, 429, 5xx (also as a cause), or no devices in time', () => {
+  for (const status of [408, 429, 500, 503]) {
+    assert.equal(isTransientLocationError(Object.assign(new Error(''), { response: { status } })), true, String(status))
+  }
+  assert.equal(isTransientLocationError(new Error('x', { cause: { response: { status: 502 } } })), true)
+  for (const status of [400, 401, 404]) {
+    assert.equal(isTransientLocationError(Object.assign(new Error(''), { response: { status } })), false, String(status))
+  }
+  assert.equal(isTransientLocationError(new Error('No assets found')), false)
+  assert.equal(isTransientLocationError(undefined), false)
 })
 
 test('when Ring sends no devices for any location, connecting is retried', async (t) => {
