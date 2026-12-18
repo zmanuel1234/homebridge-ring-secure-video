@@ -93,7 +93,9 @@ Setting the alarm to Off from HomeKit (the Home app, Siri, or an automation or s
 A Ring motion sensor or camera can tell [homebridge-brilliant-local](https://github.com/zmanuel1234/homebridge-brilliant-local) (0.2.11 or later) when it sees motion, so that a Brilliant light can turn on by it. This needs no Home automation, and it only reads: the Ring sensors keep working for Ring's alarm and for HomeKit as before. The same Ring login is used, so Ring is not asked to sign in a second time.
 
 1. In homebridge-brilliant-local's settings, turn on the motion rules and add a **Motion input** (for example `Hallway Ring`). Restart its child bridge, then pick that input as a motion sensor for the light on its Rules tab.
-2. Here, under **Pass Motion to Another Plugin**, add a line: the Ring device's name (or its ID from the log) and the input's name. Restart.
+2. Here, open the **Devices** tab of the plugin's settings. It lists every Ring device the plugin found at its last start, with the ID the log shows. Next to each motion sensor, camera and doorbell, type the input's name and click **Save**. Restart the Ring bridge. (The Devices tab is filled after the plugin has started once.)
+
+You can also add the lines by hand, under **Pass Motion to Another Plugin**. A device is its name in Ring, its ID from the Devices tab or the log (this survives renaming the sensor in Ring), or its Ring ID:
 
 ```json
 {
@@ -105,6 +107,7 @@ A Ring motion sensor or camera can tell [homebridge-brilliant-local](https://git
 ```
 
 - Each time the device starts to see motion, one short message goes to a private socket in Homebridge's storage folder (`brilliant-local/motion-input.sock`). It holds the input's name, nothing else.
+- The Devices tab also shows which devices are hidden from HomeKit (see `hideDeviceIds`), so it tells you what an unknown ID in that list is.
 - It works for motion sensors and for cameras and doorbells (their motion). A sensor hidden from HomeKit with `hideDeviceIds` is still passed on.
 - It is best effort and silent: without homebridge-brilliant-local (or with its motion rules off) nothing happens, and the log says so once. A line whose device isn't found is reported at start.
 - Both plugins must run as the same user, which is the normal case. A different bridge or child bridge is fine.

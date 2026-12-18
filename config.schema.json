@@ -332,7 +332,7 @@
         "title": "Pass Motion to Another Plugin",
         "type": "array",
         "maxItems": 64,
-        "description": "Tells homebridge-brilliant-local (0.2.11 or later) when a Ring motion sensor or camera sees motion, so that a Brilliant light can use it. Needs a Motion input of that name in homebridge-brilliant-local's settings. Nothing happens if that plugin isn't installed.",
+        "description": "Tells homebridge-brilliant-local (0.2.11 or later) when a Ring motion sensor or camera sees motion, so that a Brilliant light can use it. Needs a Motion input of that name in homebridge-brilliant-local's settings. Nothing happens if that plugin isn't installed. The Devices tab fills this in for you.",
         "items": {
           "type": "object",
           "required": ["device", "input"],
@@ -342,7 +342,7 @@
               "type": "string",
               "maxLength": 100,
               "placeholder": "Hallway Motion",
-              "description": "The device's name in Ring, or its ID from the log"
+              "description": "The device's name in Ring, or its ID (shown in the Devices tab and in the log)"
             },
             "input": {
               "title": "Input Name",

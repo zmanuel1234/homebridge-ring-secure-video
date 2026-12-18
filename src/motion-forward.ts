@@ -121,13 +121,13 @@ export function sendMotionInput(socketPath: string, input: string): Promise<Send
 /** A device the forwarder can watch: only what it uses, so tests can stand in for Ring's. */
 export interface WatchedDevice {
   device: unknown
-  /** The HomeKit accessory id (the one the log shows for the accessory). */
+  /** The ID the log shows for the accessory (the one hideDeviceIds takes). */
   id: string
   name: string
 }
 
 /** Whether a Ring device reports motion: a motion sensor, or a camera or doorbell. */
-function isMotionSource(device: unknown) {
+export function isMotionSource(device: unknown) {
   if (device instanceof RingCamera) return true
   if (!(device instanceof RingDevice)) return false
   const type = device.deviceType as string

@@ -24,7 +24,8 @@ import { Chime } from './chime.js'
 import { BrightnessOnly } from './brightness-only.js'
 import { ContactSensor } from './contact-sensor.js'
 import { MotionSensor } from './motion-sensor.js'
-import { MotionForwarder, motionInputSocketPath, parseMotionForward } from './motion-forward.js'
+import { MotionForwarder, isMotionSource, motionInputSocketPath, parseMotionForward } from './motion-forward.js'
+import { writeDeviceList, type ListedDevice } from './device-list.js'
 import { Lock } from './lock.js'
 import { SmokeAlarm } from './smoke-alarm.js'
 import { CoAlarm } from './co-alarm.js'
@@ -1060,6 +1061,7 @@ export class RingPlatform implements DynamicPlatformPlugin {
 
     // One location (or device) that fails to set up must not stop the others, the alarm
     // included; its cached accessories are kept rather than removed as stale.
+    const listedDevices: ListedDevice[] = []
     const locationResults = await Promise.allSettled(
       locations.map(async (location, locationIndex) => {
         const loaded = loadedDevices[locationIndex]
@@ -1141,7 +1143,8 @@ export class RingPlatform implements DynamicPlatformPlugin {
 
         // Before the hiding below: a sensor hidden from HomeKit can still be forwarded
         this.motionForwarder?.attach(
-          hapDevices.map(({ device, id, name }) => ({ device, id, name })),
+          // The id the log shows (and hideDeviceIds takes), not the raw one
+          hapDevices.map(({ device, id, name }) => ({ device, id: hap.uuid.generate(id), name })),
         )
 
         logInfo(
@@ -1162,15 +1165,22 @@ export class RingPlatform implements DynamicPlatformPlugin {
               homebridgeRingUuid = homebridgeRingId && hap.uuid.generate(homebridgeRingId),
               displayName = name
             try {
-
-              if (
+              const hidden =
                 !createAccessory ||
                 (config.hideLightGroups &&
                   deviceType === RingDeviceType.BeamsLightGroupSwitch) ||
                 hideDeviceIds.includes(uuid) ||
-                (homebridgeRingUuid && hideDeviceIds.includes(homebridgeRingUuid)) ||
-                (onlyDeviceTypes && !onlyDeviceTypes.includes(deviceType))
-              ) {
+                !!(homebridgeRingUuid && hideDeviceIds.includes(homebridgeRingUuid)) ||
+                !!(onlyDeviceTypes && !onlyDeviceTypes.includes(deviceType))
+              listedDevices.push({
+                id: uuid,
+                name: (device as { name?: string }).name ?? name,
+                kind: deviceType,
+                hidden,
+                motion: isMotionSource(device),
+              })
+
+              if (hidden) {
                 if (!ignoreHiddenDeviceTypes.includes(deviceType)) {
                   logInfo(`Hidden accessory ${uuid} ${deviceType} ${displayName}`)
                 }
@@ -1279,9 +1289,11 @@ export class RingPlatform implements DynamicPlatformPlugin {
     )
 
     // Only when every location is set up: a line for a device of one that failed is no typo
-    if (locationResults.every((result) => result.status === 'fulfilled')) {
-      this.motionForwarder?.reportUnmatched()
-    }
+    const allLocationsSetUp = locationResults.every((result) => result.status === 'fulfilled')
+    if (allLocationsSetUp) this.motionForwarder?.reportUnmatched()
+    // For the Devices tab of the settings page; a failure to save it is of no consequence.
+    // A location that failed has no devices in it: the page is told, so it can say so.
+    writeDeviceList(api.user.storagePath(), listedDevices, !allLocationsSetUp)
 
     // Opens after an automatic session refresh, so the Home app can notify.
     if (this.pushHealth && config.sessionRefreshSensor) {
