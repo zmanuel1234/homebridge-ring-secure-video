@@ -24,6 +24,7 @@ import { Chime } from './chime.js'
 import { BrightnessOnly } from './brightness-only.js'
 import { ContactSensor } from './contact-sensor.js'
 import { MotionSensor } from './motion-sensor.js'
+import { MotionForwarder, motionInputSocketPath, parseMotionForward } from './motion-forward.js'
 import { Lock } from './lock.js'
 import { SmokeAlarm } from './smoke-alarm.js'
 import { CoAlarm } from './co-alarm.js'
@@ -628,11 +629,23 @@ export class RingPlatform implements DynamicPlatformPlugin {
       }
     }
 
+    try {
+      this.motionForwarder = new MotionForwarder(
+        parseMotionForward(config.motionForward, (message) => this.log.warn(message)),
+        motionInputSocketPath(api.user.storagePath()),
+        this.log,
+      )
+    } catch (e) {
+      // A bonus feature: the Ring accessories don't depend on it
+      this.log.warn(`Motion forwarding is off: ${describeError(e)}`)
+    }
+
     this.api.on('shutdown', () => {
       this.shuttingDown = true
       clearTimeout(this.retryTimer)
       clearTimeout(this.connectGraceTimer)
       this.sessionRefreshSensor?.stop()
+      this.motionForwarder?.stop()
       this.homeKitConnections?.stop()
       shutDownCameraSources()
       try {
@@ -701,6 +714,7 @@ export class RingPlatform implements DynamicPlatformPlugin {
   }
   private gotNewToken = false
   private sessionRefreshSensor?: SessionRefreshSensor
+  private motionForwarder?: MotionForwarder
   private readonly startedAt = Date.now()
 
   /**
@@ -1125,6 +1139,11 @@ export class RingPlatform implements DynamicPlatformPlugin {
           })
         }
 
+        // Before the hiding below: a sensor hidden from HomeKit can still be forwarded
+        this.motionForwarder?.attach(
+          hapDevices.map(({ device, id, name }) => ({ device, id, name })),
+        )
+
         logInfo(
           `Configuring ${cameras.length} cameras and ${hapDevices.length} devices for location "${location.name}" - locationId: ${location.id}`,
         )
@@ -1258,6 +1277,11 @@ export class RingPlatform implements DynamicPlatformPlugin {
         )
       }),
     )
+
+    // Only when every location is set up: a line for a device of one that failed is no typo
+    if (locationResults.every((result) => result.status === 'fulfilled')) {
+      this.motionForwarder?.reportUnmatched()
+    }
 
     // Opens after an automatic session refresh, so the Home app can notify.
     if (this.pushHealth && config.sessionRefreshSensor) {

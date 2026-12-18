@@ -72,6 +72,8 @@ export interface RingPlatformConfig extends RingApiOptions {
   hideAlarmSirenSwitch?: boolean
   externalCameraIdSalt?: string
   hideDeviceIds?: string[]
+  /** Ring motion sensors and cameras whose motion is passed on to an input of another plugin. */
+  motionForward?: { device?: string; input?: string }[]
   nightModeBypassFor: AlarmMode
   onlyDeviceTypes?: string[]
   showPanicButtons?: boolean

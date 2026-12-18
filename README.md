@@ -80,12 +80,34 @@ trinityhades.**
 | `motionClearSeconds` | Seconds a camera's motion stays on after Ring's last motion alert (10–300, default 30). homebridge-ring keeps it on about 65 seconds, until Ring's alert expires; a shorter time lets HKSV start a new recording sooner, and "no motion for…" automations run sooner |
 | `alarmModeChangeDelaySeconds` | Seconds an alarm mode chosen in HomeKit must stay unchanged before it is sent to Ring (0–5, default 1). A slider in a HomeKit app passes other modes on the way (Off to Home passes Away); only the mode it settles on is sent. A shorter delay shows the change sooner, but a slow drag could then send a mode passed on the way, such as Away. `0` sends each mode at once |
 | `hideDeviceIds` | HomeKit IDs of devices to leave out of HomeKit (logged at every start). IDs copied from a `homebridge-ring` setup work too, except for cameras when `externalCameraIdSalt` is set |
+| `motionForward` | Passes a Ring motion sensor's or camera's motion on to a motion input of [homebridge-brilliant-local](https://github.com/zmanuel1234/homebridge-brilliant-local), to turn a Brilliant light on; see [Passing motion to another plugin](#passing-motion-to-another-plugin) |
 | `showPanicButtons` | Adds panic switches (use with caution) |
 | `ffmpegPath` | Override FFmpeg binary path |
 | `debug` | Enables additional logging |
 | `disableLogs` | Disables plugin logging |
 
 Setting the alarm to Off from HomeKit (the Home app, Siri, or an automation or scene) also stops a fire, CO or panic alarm, or the siren, going off while the alarm is already disarmed, as with `homebridge-ring`.
+
+## Passing motion to another plugin
+
+A Ring motion sensor or camera can tell [homebridge-brilliant-local](https://github.com/zmanuel1234/homebridge-brilliant-local) (0.2.11 or later) when it sees motion, so that a Brilliant light can turn on by it. This needs no Home automation, and it only reads: the Ring sensors keep working for Ring's alarm and for HomeKit as before. The same Ring login is used, so Ring is not asked to sign in a second time.
+
+1. In homebridge-brilliant-local's settings, turn on the motion rules and add a **Motion input** (for example `Hallway Ring`). Restart its child bridge, then pick that input as a motion sensor for the light on its Rules tab.
+2. Here, under **Pass Motion to Another Plugin**, add a line: the Ring device's name (or its ID from the log) and the input's name. Restart.
+
+```json
+{
+  "platform": "Ring Secure Video",
+  "motionForward": [
+    { "device": "Hallway Motion", "input": "Hallway Ring" }
+  ]
+}
+```
+
+- Each time the device starts to see motion, one short message goes to a private socket in Homebridge's storage folder (`brilliant-local/motion-input.sock`). It holds the input's name, nothing else.
+- It works for motion sensors and for cameras and doorbells (their motion). A sensor hidden from HomeKit with `hideDeviceIds` is still passed on.
+- It is best effort and silent: without homebridge-brilliant-local (or with its motion rules off) nothing happens, and the log says so once. A line whose device isn't found is reported at start.
+- Both plugins must run as the same user, which is the normal case. A different bridge or child bridge is fine.
 
 ## Media configuration
 
