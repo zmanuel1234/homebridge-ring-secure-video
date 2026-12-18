@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.8.1 - 2026-12-18
+
+The Devices tab, made clearer and complete.
+
+- Device types are shown in words (Doorbell, Motion sensor, Base station, Keypad) and are readable in dark mode; two devices with the same name are flagged and the end of their IDs is in bold.
+- A device can now pass its motion to several inputs: each is listed with a Remove button, and a box adds another (Enter works). Each change is saved at once, together with any unsaved changes on the Settings tab, and the page says so.
+- Lines in the settings that are not matched to one listed device (a device that is gone, a Ring ID, a name two devices share) are shown, and can be removed, instead of being hidden; nothing is deleted unless you remove it. Changes are made one at a time, the list keeps its place and the cursor after a change, and no more than 64 lines can be added.
+- Devices without motion say so; the list shows a count; the Devices tab has proper tab accessibility attributes and the refresh button is named "Refresh the list".
+
 ## 1.8.0 - 2026-12-18
 
 A Devices tab in the plugin's settings, and a fix for passing motion on by ID.
