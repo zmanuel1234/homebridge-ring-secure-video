@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.0 - 2026-12-18
+
+A Devices tab in the plugin's settings, and a fix for passing motion on by ID.
+
+- New **Devices** tab: lists the Ring devices the plugin found at its last start, with their names, types, IDs and whether they are hidden from HomeKit, so an ID in `hideDeviceIds` can be told from a name. For each motion sensor, camera and doorbell it has a field for the motion input of another plugin (`motionForward`), with Save, and a button to copy the ID. The list is saved in Homebridge's storage folder at each start (names and IDs only) and is filled after the plugin has started once.
+- Fix: `motionForward` accepted a device's name but not the ID the log shows, although the README said it did. Both work now (and the Ring device ID).
+
 ## 1.7.0 - 2026-12-18
 
 Motion from a Ring sensor can now turn on a Brilliant light, without a Home automation.

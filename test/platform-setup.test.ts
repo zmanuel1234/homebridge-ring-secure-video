@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { Subject } from 'rxjs'
 import * as hapNodejs from '@homebridge/hap-nodejs'
@@ -14,6 +17,7 @@ import {
   PARTIAL_LOCATION_RETRIES,
   RingPlatform,
 } from '../src/ring-platform.js'
+import { readDeviceList } from '../src/device-list.js'
 import { getSessionRefreshSensorUuid } from '../src/session-refresh-sensor.js'
 import { config as settings, fake, internals, ringCamera, serviceOf } from './helpers.js'
 
@@ -83,11 +87,15 @@ function platformWith(
   {
     getLocations,
     config: extraConfig = {},
-  }: { getLocations?: () => Promise<object[]>; config?: Record<string, unknown> } = {},
+    storagePath = '/nonexistent',
+  }: { getLocations?: () => Promise<object[]>; config?: Record<string, unknown>; storagePath?: string } = {},
 ) {
   const events: Record<string, () => void> = {},
     log = {
-      info() {},
+      infos: [] as string[],
+      info(m: unknown) {
+        this.infos.push(String(m))
+      },
       debug() {},
       warnings: [] as string[],
       warn(m: unknown) {
@@ -111,7 +119,7 @@ function platformWith(
       registerPlatformAccessories: (_p: string, _n: string, accessories: PlatformAccessory[]) => calls.registered.push(...accessories),
       unregisterPlatformAccessories: (_p: string, _n: string, accessories: PlatformAccessory[]) => calls.unregistered.push(...accessories),
       publishExternalAccessories: (_p: string, accessories: PlatformAccessory[]) => calls.published.push(...accessories),
-      user: { configPath: () => '/nonexistent/config.json', storagePath: () => '/nonexistent' },
+      user: { configPath: () => '/nonexistent/config.json', storagePath: () => storagePath },
     })
 
   class TestPlatform extends RingPlatform {
@@ -681,4 +689,88 @@ test('an invalid hksvLiveViewers or motionClearSeconds is logged once at start; 
   ])
   const good = platformWith([], [], { config: { hksvLiveViewers: 3, motionClearSeconds: 16.1 } })
   assert.deepEqual(good.log.warnings, [])
+})
+
+test('motionForward takes the ID the log shows, and the list of devices is saved for the settings page', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rsv-devices-')),
+    location = fakeRingLocation(),
+    motion = new RingDevice(
+      fake<RingDeviceArgs[0]>({ zid: 'm1', name: 'Hallway Motion Sensor', deviceType: 'sensor.motion', faulted: false }),
+      fake<RingDeviceArgs[1]>(location),
+      'asset-1',
+    ),
+    door = contactSensor('c1', 'Front Door Sensor', location),
+    motionUuid = hapNodejs.uuid.generate('m1')
+  try {
+    const { platform, log } = platformWith([fakeLocation('Home', async () => [motion, door])], [], {
+      storagePath: dir,
+      config: {
+        hideDeviceIds: [hapNodejs.uuid.generate('c1')],
+        motionForward: [
+          { device: motionUuid, input: 'Hallway Ring' },
+          { device: 'Nothing Like This', input: 'Nowhere' },
+        ],
+      },
+    })
+    await platform.connectToApi()
+
+    assert.ok(log.infos.some((m) => m === 'Forwarding motion from Hallway Motion Sensor to the input "Hallway Ring"'), log.infos.join('\n'))
+    assert.ok(log.warnings.some((m) => m.includes('no Ring device is named or numbered "Nothing Like This"')))
+    assert.ok(!log.warnings.some((m) => m.includes(motionUuid)), 'the ID matched')
+
+    const list = readDeviceList(dir)
+    assert.ok(list)
+    assert.deepEqual(
+      list.devices.map(({ id, name, kind, hidden, motion: canForward }) => ({ id, name, kind, hidden, canForward })),
+      [
+        { id: motionUuid, name: 'Hallway Motion Sensor', kind: 'sensor.motion', hidden: false, canForward: true },
+        { id: hapNodejs.uuid.generate('c1'), name: 'Front Door Sensor', kind: 'sensor.contact', hidden: true, canForward: false },
+      ],
+    )
+    assert.ok(Date.parse(list.updated) > 0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('when a location failed to load the list is still saved, marked as partial, and the others are set up', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rsv-devices-')),
+    location = fakeRingLocation()
+  try {
+    const { platform, calls } = platformWith(
+      [
+        fakeLocation('Cabin', async () => {
+          throw new Error('No assets (alarm hubs or beam bridges) found for location Cabin')
+        }),
+        fakeLocation('Home', async () => [contactSensor('good', 'Front Door Sensor', location)]),
+      ],
+      [],
+      { storagePath: dir },
+    )
+    await platform.connectToApi()
+    assert.deepEqual(calls.registered.map((a) => a.displayName), ['Front Door Sensor'])
+    const list = readDeviceList(dir)
+    assert.equal(list?.partial, true)
+    assert.deepEqual(list?.devices.map((d) => d.name), ['Front Door Sensor'])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('the device list marks devices hidden by onlyDeviceTypes, and a complete list is not partial', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rsv-devices-')),
+    location = fakeRingLocation()
+  try {
+    const { platform } = platformWith(
+      [fakeLocation('Home', async () => [contactSensor('c1', 'Front Door Sensor', location)])],
+      [],
+      { storagePath: dir, config: { onlyDeviceTypes: ['sensor.motion'] } },
+    )
+    await platform.connectToApi()
+    const list = readDeviceList(dir)
+    assert.equal(list?.partial, false)
+    assert.deepEqual(list?.devices.map((d) => [d.name, d.hidden]), [['Front Door Sensor', true]])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

@@ -5,6 +5,7 @@ import {
 } from '@homebridge/plugin-ui-utils'
 
 import { RingRestClient } from 'ring-client-api/rest-client'
+import { readDeviceList } from '../device-list.js'
 import { loginClient, tokenErrorMessage } from './login.js'
 
 interface LoginRequest {
@@ -38,11 +39,18 @@ class PluginUiServer extends HomebridgePluginUiServer {
     try {
       this.onRequest('/send-code', this.generateCode)
       this.onRequest('/token', this.generateToken)
+      this.onRequest('/devices', this.listDevices)
       this.ready()
     } catch (error) {
       console.error('Failed to initialize plugin UI server', error)
       throw error
     }
+  }
+
+  /** The Ring devices the plugin saw when it last started (none yet before its first start). */
+  listDevices = () => {
+    const folder = this.homebridgeStoragePath
+    return { list: folder ? (readDeviceList(folder) ?? null) : null }
   }
 
   generateCode = async ({ email, password }: LoginRequest) => {

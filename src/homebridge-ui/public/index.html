@@ -1,3 +1,39 @@
+<style>
+  /* Tabs as in Homebridge's own plugin window (the same as in the Comelit plugin): the active one filled. */
+  .nav-tabs { --bs-nav-tabs-border-width: 0; gap: 0.25rem; }
+  .nav-tabs .nav-link { color: inherit; border-radius: 0.375rem; }
+  .nav-tabs .nav-link:not(.active) { opacity: 0.75; }
+  .nav-tabs .nav-link.active { background-color: #efefef; color: inherit; }
+  body.dark-mode .nav-tabs .nav-link.active { background-color: #2b2b2b; color: #fff; }
+  body.dark-mode .form-control { background-color: #242424; border-color: #242424; color: #fff; }
+  .device-row { border-bottom: 1px solid rgba(128, 128, 128, 0.25); }
+  .device-row code { word-break: break-all; }
+</style>
+
+<ul id="ring-tabs" class="nav nav-tabs mb-3 d-none" role="tablist">
+  <li class="nav-item"><button type="button" class="nav-link active" id="tabSettings">Settings</button></li>
+  <li class="nav-item"><button type="button" class="nav-link" id="tabDevices">Devices</button></li>
+</ul>
+
+<div id="paneDevices" class="d-none">
+  <div class="card mb-3">
+    <div class="card-body">
+      <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+        <h5 class="card-title mb-0 me-auto">Ring devices</h5>
+        <button type="button" class="btn btn-elegant btn-sm" id="devRefresh">Refresh</button>
+      </div>
+      <p class="small mb-2" style="opacity: 0.85">
+        The devices the plugin found when it last started, with the ID the log shows (the one
+        <em>Hide Devices</em> takes). To pass a motion sensor's, camera's or doorbell's motion to another
+        plugin (homebridge-brilliant-local 0.2.11 or later), type the name of its motion input there
+        and click Save. Restart the Ring bridge afterwards. Unsaved changes on the Settings tab may be lost
+        when you Save here, so save those first.
+      </p>
+      <div id="devList" class="small"></div>
+    </div>
+  </div>
+</div>
+
 <button id="ring-new-token" type="button" class="btn btn-elegant btn-sm m-0" style="display: none">
   <svg xmlns="http://www.w3.org/2000/svg" width="12px" height="12px" viewBox="0 0 24 24" fill="none" aria-hidden="true">
 <path d="M21 12C21 16.9706 16.9706 21 12 21C9.69494 21 7.59227 20.1334 6 18.7083L3 16M3 12C3 7.02944 7.02944 3 12 3C14.3051 3 16.4077 3.86656 18 5.29168L21 8M3 21V16M3 16H8M21 3V8M21 8H16" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
@@ -62,14 +98,193 @@
     showStandardForm()
   }
 
+  const tabsBar = document.getElementById('ring-tabs')
+  const paneDevices = document.getElementById('paneDevices')
+  let tab = 'settings'
+
+  /** The Settings tab (the normal form) or the Devices tab. Only once signed in to Ring. */
+  function showTab(which) {
+    tab = which
+    document.getElementById('tabSettings')?.classList.toggle('active', which === 'settings')
+    document.getElementById('tabDevices')?.classList.toggle('active', which === 'devices')
+    paneDevices?.classList.toggle('d-none', which !== 'devices')
+    if (which === 'devices') {
+      newTokenButton?.style.setProperty('display', 'none')
+      homebridge.hideSchemaForm()
+      loadDevices()
+    } else {
+      newTokenButton?.style.setProperty('display', 'block')
+      homebridge.showSchemaForm()
+    }
+  }
+  document.getElementById('tabSettings')?.addEventListener('click', () => showTab('settings'))
+  document.getElementById('tabDevices')?.addEventListener('click', () => showTab('devices'))
+  document.getElementById('devRefresh')?.addEventListener('click', () => loadDevices())
+
+  /** An element with text (never markup: names come from Ring). */
+  function el(tag, text, className) {
+    const node = document.createElement(tag)
+    if (text !== undefined) node.textContent = text
+    if (className) node.className = className
+    return node
+  }
+
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text)
+    } catch {
+      // Homebridge's settings frame may not allow the clipboard: select it in a field instead
+      const field = document.createElement('textarea')
+      field.value = text
+      document.body.appendChild(field)
+      field.select()
+      let done = false
+      try {
+        done = document.execCommand('copy')
+      } catch {
+        done = false
+      }
+      field.remove()
+      if (!done) {
+        homebridge.toast.warning('Select the ID and copy it by hand.', 'Copy')
+        return
+      }
+    }
+    homebridge.toast.success('Copied the ID.')
+  }
+
+  /**
+   * The motionForward lines of one device: by its ID, or by its name when no other device has that
+   * name (two sensors can be called the same, and a line by name could belong to either).
+   */
+  function linesOf(forward, device, names) {
+    const id = String(device.id).trim().toLowerCase()
+    const name = String(device.name).trim().toLowerCase()
+    const byName = name && (names.get(name) ?? 0) === 1
+    return (Array.isArray(forward) ? forward : []).filter((l) => {
+      if (!l || typeof l !== 'object') return false
+      const line = String(l.device ?? '').trim().toLowerCase()
+      return line === id || (byName && line === name)
+    })
+  }
+
+  /** Saves the input name for one device: replaces its line, or removes it when the field is empty. */
+  async function saveForward(device, input, names) {
+    const [config, ...others] = await homebridge.getPluginConfig()
+    if (!config) throw new Error('The plugin has no settings to save to yet.')
+    const mine = linesOf(config.motionForward, device, names)
+    const rest = (Array.isArray(config.motionForward) ? config.motionForward : []).filter((l) => !mine.includes(l))
+    const name = input.trim()
+    const motionForward = name ? [...rest, { device: device.id, input: name }] : rest
+    await homebridge.updatePluginConfig([{ ...config, motionForward }, ...others])
+    await homebridge.savePluginConfig()
+  }
+
+  function deviceRow(device, forward, names) {
+    const row = el('div', undefined, 'device-row py-2')
+    const top = el('div', undefined, 'd-flex flex-wrap align-items-baseline gap-2')
+    top.append(el('strong', device.name || '(no name)'))
+    top.append(el('span', device.kind, 'text-muted'))
+    top.append(el('span', device.hidden ? 'Hidden' : 'In HomeKit', device.hidden ? 'badge bg-secondary' : 'badge bg-success'))
+    row.append(top)
+
+    const idLine = el('div', undefined, 'd-flex flex-wrap align-items-center gap-2 mt-1')
+    idLine.append(el('code', device.id))
+    const copy = el('button', 'Copy ID', 'btn btn-elegant btn-sm')
+    copy.type = 'button'
+    copy.addEventListener('click', () => copyText(device.id))
+    idLine.append(copy)
+    row.append(idLine)
+
+    if (device.motion) {
+      const line = el('div', undefined, 'd-flex flex-wrap align-items-center gap-2 mt-2')
+      const mine = linesOf(forward, device, names)
+      if (mine.length > 1) {
+        // Several inputs for one device: edited in the Settings tab, not here
+        line.append(
+          el('span', `Its motion is passed to ${mine.map((l) => `"${String(l.input ?? '')}"`).join(', ')}. Change these in the Settings tab.`),
+        )
+      } else {
+        line.append(el('span', 'Pass its motion to the input'))
+        const field = document.createElement('input')
+        field.type = 'text'
+        field.maxLength = 100
+        field.className = 'form-control form-control-sm w-auto'
+        field.placeholder = 'e.g. Hallway Ring'
+        field.value = mine.length ? String(mine[0].input ?? '') : ''
+        field.setAttribute('aria-label', `Motion input for ${device.name}`)
+        const save = el('button', 'Save', 'btn btn-primary btn-sm')
+        save.type = 'button'
+        save.addEventListener('click', async () => {
+          save.disabled = true
+          try {
+            await saveForward(device, field.value, names)
+            // Fixed titles: a name from Ring is never put in a message of Homebridge's own page
+            homebridge.toast.success('Saved. Restart the Ring bridge for it to take effect.', 'Motion forwarding')
+          } catch (e) {
+            // eslint-disable-next-line no-console
+            console.error(e)
+            homebridge.toast.error('Could not save the setting. See the browser console.', 'Motion forwarding')
+          } finally {
+            save.disabled = false
+          }
+        })
+        line.append(field, save)
+      }
+      row.append(line)
+    }
+    return row
+  }
+
+  async function loadDevices() {
+    const box = document.getElementById('devList')
+    if (!box) return
+    box.replaceChildren(el('p', 'Loading…'))
+    try {
+      const [config] = await homebridge.getPluginConfig()
+      const { list } = await homebridge.request('/devices')
+      if (!list || !list.devices.length) {
+        box.replaceChildren(
+          el(
+            'p',
+            'No devices saved yet. They are listed once the plugin has started (restart the Ring bridge once, then click Refresh).',
+          ),
+        )
+        return
+      }
+      const names = new Map()
+      for (const d of list.devices) {
+        const key = String(d.name).trim().toLowerCase()
+        names.set(key, (names.get(key) ?? 0) + 1)
+      }
+      const rows = [...list.devices]
+        // The ones that can pass motion on first, then by name
+        .sort((a, b) => Number(b.motion) - Number(a.motion) || a.name.localeCompare(b.name))
+        .map((d) => deviceRow(d, config?.motionForward, names))
+      const when = list.updated ? new Date(list.updated).toLocaleString() : ''
+      const notes = []
+      if (list.partial) {
+        notes.push(el('p', 'A Ring location could not be set up at that start, so its devices are missing here. Restart the Ring bridge and click Refresh.', 'mt-2 mb-0 text-warning'))
+      }
+      notes.push(el('p', when ? `Listed when the plugin started on ${when}.` : '', 'mt-2 mb-0 text-muted'))
+      box.replaceChildren(...rows, ...notes)
+    } catch (e) {
+      // eslint-disable-next-line no-console
+      console.error(e)
+      box.replaceChildren(el('p', `Could not read the device list: ${e instanceof Error ? e.message : String(e)}`))
+    }
+  }
+
   function showStandardForm() {
-    newTokenButton?.style.setProperty('display', 'block')
+    tabsBar?.classList.remove('d-none')
     linkAccountHeader?.style.setProperty('display', 'none')
-    homebridge.showSchemaForm()
+    showTab(tab)
   }
 
   function showLoginForm() {
     // Hide the standard form
+    tabsBar?.classList.add('d-none')
+    paneDevices?.classList.add('d-none')
     newTokenButton?.style.setProperty('display', 'none')
     linkAccountHeader?.style.setProperty('display', 'block')
     homebridge.hideSchemaForm()
