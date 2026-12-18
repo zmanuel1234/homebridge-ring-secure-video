@@ -1,7 +1,7 @@
 {
   "name": "homebridge-ring-secure-video",
   "displayName": "Ring Secure Video",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "description": "Builds on homebridge-ring and adds HomeKit Secure Video recording for Ring cameras and doorbells, alongside the same alarm, sensor, lock and light support. Uses Ring's cloud.",
   "author": "Manuel Zamfir",
   "contributors": [
