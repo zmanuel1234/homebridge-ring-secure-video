@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.0 - 2026-12-18
+
+Motion from a Ring sensor can now turn on a Brilliant light, without a Home automation.
+
+- New setting **Pass Motion to Another Plugin** (`motionForward`): lines of a Ring device (a motion sensor, camera or doorbell, by its Ring name or the ID from the log) and the name of a motion input in homebridge-brilliant-local 0.2.11 or later. Each time the device starts to see motion, the plugin sends that input's name over a private local socket in Homebridge's storage folder. Best effort: without that plugin nothing happens (the log says so once), and Ring's own accessories never depend on it. Nothing about the Ring account is sent. See the README.
+
 ## 1.6.1 - 2026-12-14
 
 For Ring Intercom Video (#156). Tested as 1.6.1-beta.1 and 1.6.1-beta.2 by the reporter of #156 with

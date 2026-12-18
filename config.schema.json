@@ -328,6 +328,32 @@
         "placeholder": "Get current Location Mode every __ seconds",
         "description": "Location Modes do not update live and must be fetched periodically.  By default this is done every 20 seconds for locations that have Location Modes enabled, and that do not have a Ring Alarm.  The Location Mode switch can be hidden by setting this option to 0"
       },
+      "motionForward": {
+        "title": "Pass Motion to Another Plugin",
+        "type": "array",
+        "maxItems": 64,
+        "description": "Tells homebridge-brilliant-local (0.2.11 or later) when a Ring motion sensor or camera sees motion, so that a Brilliant light can use it. Needs a Motion input of that name in homebridge-brilliant-local's settings. Nothing happens if that plugin isn't installed.",
+        "items": {
+          "type": "object",
+          "required": ["device", "input"],
+          "properties": {
+            "device": {
+              "title": "Ring Device",
+              "type": "string",
+              "maxLength": 100,
+              "placeholder": "Hallway Motion",
+              "description": "The device's name in Ring, or its ID from the log"
+            },
+            "input": {
+              "title": "Input Name",
+              "type": "string",
+              "maxLength": 100,
+              "placeholder": "Hallway Ring",
+              "description": "The name of the motion input in homebridge-brilliant-local"
+            }
+          }
+        }
+      },
       "hideDeviceIds": {
         "title": "Hide Device ID",
         "type": "array",
@@ -443,6 +469,33 @@
           "items": [
             "homeKitAccessoryTag",
             "externalCameraIdSalt"
+          ]
+        },
+        {
+          "type": "fieldset",
+          "title": "Pass Motion to Another Plugin",
+          "expandable": true,
+          "items": [
+            {
+              "key": "motionForward",
+              "add": "Add a Motion Sensor or Camera",
+              "type": "array",
+              "items": [
+                {
+                  "type": "div",
+                  "displayFlex": true,
+                  "flex-direction": "row",
+                  "items": [
+                    {
+                      "key": "motionForward[].device"
+                    },
+                    {
+                      "key": "motionForward[].input"
+                    }
+                  ]
+                }
+              ]
+            }
           ]
         },
         {
