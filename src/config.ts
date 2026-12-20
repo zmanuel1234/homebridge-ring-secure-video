@@ -74,6 +74,8 @@ export interface RingPlatformConfig extends RingApiOptions {
   hideDeviceIds?: string[]
   /** Ring motion sensors and cameras whose motion is passed on to an input of another plugin. */
   motionForward?: { device?: string; input?: string }[]
+  /** The other plugin's socket: an absolute path, or one relative to Homebridge's storage folder. No default. */
+  motionForwardSocket?: string
   nightModeBypassFor: AlarmMode
   onlyDeviceTypes?: string[]
   showPanicButtons?: boolean

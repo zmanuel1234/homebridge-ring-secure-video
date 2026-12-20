@@ -1,23 +1,50 @@
 import { connect } from 'net'
-import { join } from 'path'
+import { isAbsolute, resolve } from 'path'
 import type { Observable, Subscription } from 'rxjs'
 import { distinctUntilChanged, map } from 'rxjs/operators'
 import { RingCamera, RingDevice, RingDeviceType } from 'ring-client-api'
 
 /**
  * Passes a Ring motion sensor's (or camera's) motion on to another Homebridge plugin, as a line
- * on a private local socket. The only plugin that listens so far is homebridge-brilliant-local
- * (0.2.11 and later), whose "motion inputs" turn on a light by a name: the line is
- * `{"input":"<name>"}`, and the answer is one line (`ok`, `unknown input`, `not ready`, ...).
+ * on a local socket that the other plugin listens on. The socket is set in the settings
+ * (motionForwardSocket); there is no default, so nothing is sent until it is set.
+ *
+ * The protocol, for any plugin that wants to listen: each time a device's motion starts, the
+ * plugin connects, writes one line `{"input":"<name>"}` (JSON, ending in a newline), and reads
+ * one line back: `ok`, `unknown input`, `not ready`, `busy` or `bad request`. Anything else, no
+ * answer within two seconds, or no socket, counts as nothing listening.
  *
  * Best effort and silent: Ring's own accessories never depend on it, and a plugin that isn't
  * installed or isn't running (no socket) is not an error. What is sent is only that the input
  * saw motion, never anything about the Ring account.
  */
 
-/** The socket homebridge-brilliant-local listens on, in Homebridge's storage folder. */
-export function motionInputSocketPath(storagePath: string) {
-  return join(storagePath, 'brilliant-local', 'motion-input.sock')
+const MAX_SOCKET_LENGTH = 300
+
+/**
+ * The socket from the settings: an absolute path, or one relative to Homebridge's storage folder
+ * (a Windows named pipe, \\.\pipe\..., is taken as it is). Empty or unset is undefined (off);
+ * a value that can't be a path is said to `warn` and is off too.
+ */
+export function resolveMotionSocket(
+  value: unknown,
+  storagePath: string,
+  warn: (message: string) => void = () => {},
+): string | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string') {
+    warn('motionForwardSocket is not text; motion is not passed on.')
+    return undefined
+  }
+  const text = value.trim()
+  if (!text) return undefined
+  // oxlint-disable-next-line no-control-regex
+  if (text.length > MAX_SOCKET_LENGTH || /[\u0000-\u001f]/.test(text)) {
+    warn(`motionForwardSocket must be a path of up to ${MAX_SOCKET_LENGTH} characters, on one line; motion is not passed on.`)
+    return undefined
+  }
+  if (text.startsWith('\\\\.\\pipe\\') || text.startsWith('\\\\?\\pipe\\')) return text
+  return isAbsolute(text) ? text : resolve(storagePath, text)
 }
 
 export interface MotionForwardEntry {
@@ -258,7 +285,7 @@ export class MotionForwarder {
               ? 'the other plugin is not ready yet'
               : result === 'bad request'
                 ? 'the other plugin did not understand the message (update both plugins)'
-                : 'homebridge-brilliant-local (0.2.11 or later, with motion inputs on) is not listening'
+                : `nothing is listening on ${this.socketPath} (is the other plugin installed and running, with its motion inputs on?)`
         this.log.warn(`Motion could not be forwarded to the input "${input}": ${why}. This is said once until it works.`)
       }
     } catch {
