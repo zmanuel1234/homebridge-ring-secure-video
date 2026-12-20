@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.9.0 - 2026-12-20
+## 2.0.0 - 2026-12-20
 
 Passing motion on is no longer tied to one plugin: any plugin can listen for it.
 
