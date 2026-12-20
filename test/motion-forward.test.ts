@@ -1,5 +1,5 @@
-// Passing a Ring sensor's motion on to another plugin (homebridge-brilliant-local's motion
-// inputs): the settings, the line sent over the socket, and when a device's motion is sent.
+// Passing a Ring sensor's motion on to another plugin's motion inputs: the settings, the line
+// sent over the socket, and when a device's motion is sent.
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer, type Server, type Socket } from 'node:net'
@@ -10,18 +10,31 @@ import { RingCamera, RingDevice, type AnyCameraData, type PushNotification } fro
 import { Subject } from 'rxjs'
 import {
   MotionForwarder,
-  motionInputSocketPath,
   parseMotionForward,
+  resolveMotionSocket,
   sendMotionInput,
   type SendResult,
 } from '../src/motion-forward.js'
 import { fake } from './helpers.js'
 
-test('the socket is in the plugin folder of the storage folder', () => {
-  assert.equal(
-    motionInputSocketPath('/var/lib/homebridge'),
-    join('/var/lib/homebridge', 'brilliant-local', 'motion-input.sock'),
-  )
+test('the socket: no default, absolute or in the storage folder, odd values said and off', () => {
+  const said: string[] = [],
+    warn = (message: string) => said.push(message),
+    storage = '/var/lib/homebridge'
+  assert.equal(resolveMotionSocket(undefined, storage, warn), undefined)
+  assert.equal(resolveMotionSocket(null, storage, warn), undefined)
+  assert.equal(resolveMotionSocket('   ', storage, warn), undefined)
+  assert.deepEqual(said, [])
+  assert.equal(resolveMotionSocket(' /run/other/m.sock ', storage, warn), '/run/other/m.sock')
+  assert.equal(resolveMotionSocket('other-plugin/motion-input.sock', storage, warn), join(storage, 'other-plugin', 'motion-input.sock'))
+  assert.equal(resolveMotionSocket('\\\\.\\pipe\\other', storage, warn), '\\\\.\\pipe\\other')
+  assert.deepEqual(said, [])
+  assert.equal(resolveMotionSocket(42, storage, warn), undefined)
+  assert.match(said.at(-1)!, /not text/)
+  assert.equal(resolveMotionSocket('a\nb', storage, warn), undefined)
+  assert.match(said.at(-1)!, /one line/)
+  assert.equal(resolveMotionSocket('x'.repeat(301), storage, warn), undefined)
+  assert.equal(said.length, 3)
 })
 
 test('the settings list: trimmed, empty rows skipped, bad lines said and left out', () => {
@@ -56,7 +69,7 @@ test('the settings list: trimmed, empty rows skipped, bad lines said and left ou
   assert.equal(parseMotionForward(many, warn).length, 64)
 })
 
-// A stand-in for homebridge-brilliant-local's socket: `answer` gets each line, and returns what to say
+// A stand-in for the other plugin's socket: `answer` gets each line, and returns what to say
 async function withSocket(
   answer: ((line: string) => string | undefined) | 'silent',
   run: (path: string, lines: string[]) => Promise<void>,

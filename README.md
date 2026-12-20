@@ -80,7 +80,8 @@ trinityhades.**
 | `motionClearSeconds` | Seconds a camera's motion stays on after Ring's last motion alert (10–300, default 30). homebridge-ring keeps it on about 65 seconds, until Ring's alert expires; a shorter time lets HKSV start a new recording sooner, and "no motion for…" automations run sooner |
 | `alarmModeChangeDelaySeconds` | Seconds an alarm mode chosen in HomeKit must stay unchanged before it is sent to Ring (0–5, default 1). A slider in a HomeKit app passes other modes on the way (Off to Home passes Away); only the mode it settles on is sent. A shorter delay shows the change sooner, but a slow drag could then send a mode passed on the way, such as Away. `0` sends each mode at once |
 | `hideDeviceIds` | HomeKit IDs of devices to leave out of HomeKit (logged at every start). IDs copied from a `homebridge-ring` setup work too, except for cameras when `externalCameraIdSalt` is set |
-| `motionForward` | Passes a Ring motion sensor's or camera's motion on to a motion input of [homebridge-brilliant-local](https://github.com/zmanuel1234/homebridge-brilliant-local), to turn a Brilliant light on; see [Passing motion to another plugin](#passing-motion-to-another-plugin) |
+| `motionForward` | Passes a Ring motion sensor's or camera's motion on to a motion input of another plugin, which listens on `motionForwardSocket`; see [Passing motion to another plugin](#passing-motion-to-another-plugin) |
+| `motionForwardSocket` | The socket of the plugin that receives `motionForward`'s motion: absolute, or inside Homebridge's storage folder. No default |
 | `showPanicButtons` | Adds panic switches (use with caution) |
 | `ffmpegPath` | Override FFmpeg binary path |
 | `debug` | Enables additional logging |
@@ -90,27 +91,45 @@ Setting the alarm to Off from HomeKit (the Home app, Siri, or an automation or s
 
 ## Passing motion to another plugin
 
-A Ring motion sensor or camera can tell [homebridge-brilliant-local](https://github.com/zmanuel1234/homebridge-brilliant-local) (0.2.11 or later) when it sees motion, so that a Brilliant light can turn on by it. This needs no Home automation, and it only reads: the Ring sensors keep working for Ring's alarm and for HomeKit as before. The same Ring login is used, so Ring is not asked to sign in a second time.
+A Ring motion sensor or camera can tell another Homebridge plugin when it sees motion, for example so that the other plugin turns a light on by it. This needs no Home automation, and it only reads: the Ring sensors keep working for Ring's alarm and for HomeKit as before. The same Ring login is used, so Ring is not asked to sign in a second time.
 
-1. In homebridge-brilliant-local's settings, turn on the motion rules and add a **Motion input** (for example `Hallway Ring`). Restart its child bridge, then pick that input as a motion sensor for the light on its Rules tab.
-2. Here, open the **Devices** tab of the plugin's settings. It lists every Ring device the plugin found at its last start, with the ID the log shows. Under each motion sensor, camera and doorbell, type the input's name and click **Add** (a device can have several inputs; **Remove** takes one away). Each change is saved at once. Restart the Ring bridge. (The Devices tab is filled after the plugin has started once.)
+The other plugin has to listen for it (see [For plugin authors](#for-plugin-authors) below). Its documentation gives the socket to use and how to add a *motion input*, a name that motion is passed to. One that listens is [homebridge-brilliant-local](https://github.com/zmanuel1234/homebridge-brilliant-local) (0.2.11 or later), on `brilliant-local/motion-input.sock`.
 
-You can also add the lines by hand, under **Pass Motion to Another Plugin**. A device is its name in Ring, its ID from the Devices tab or the log (this survives renaming the sensor in Ring), or its Ring ID:
+1. In the other plugin, add a motion input (for example `Hallway Ring`) as its documentation says, and restart it.
+2. Here, under **Pass Motion to Another Plugin** on the Settings tab, set **Socket of the Other Plugin** (`motionForwardSocket`) to the path that plugin gives: absolute, or inside Homebridge's storage folder. There is no default: nothing is passed on until it is set.
+3. Open the **Devices** tab of the plugin's settings. It lists every Ring device the plugin found at its last start, with the ID the log shows. Under each motion sensor, camera and doorbell, type the input's name and click **Add** (a device can have several inputs; **Remove** takes one away). Each change is saved at once. Restart the Ring bridge. (The Devices tab is filled after the plugin has started once.)
+
+You can also add the lines by hand. A device is its name in Ring, its ID from the Devices tab or the log (this survives renaming the sensor in Ring), or its Ring ID:
 
 ```json
 {
   "platform": "Ring Secure Video",
+  "motionForwardSocket": "other-plugin/motion-input.sock",
   "motionForward": [
     { "device": "Hallway Motion", "input": "Hallway Ring" }
   ]
 }
 ```
 
-- Each time the device starts to see motion, one short message goes to a private socket in Homebridge's storage folder (`brilliant-local/motion-input.sock`). It holds the input's name, nothing else.
+- Each time the device starts to see motion, one short message goes to that socket. It holds the input's name, nothing else.
 - The Devices tab also shows which devices are hidden from HomeKit (see `hideDeviceIds`), so it tells you what an unknown ID in that list is.
 - It works for motion sensors and for cameras and doorbells (their motion). A sensor hidden from HomeKit with `hideDeviceIds` is still passed on.
-- It is best effort and silent: without homebridge-brilliant-local (or with its motion rules off) nothing happens, and the log says so once. A line whose device isn't found is reported at start.
+- It is best effort and silent: if nothing listens on the socket, nothing happens, and the log says so once. Lines without a socket set, and a line whose device isn't found, are reported at start.
 - Both plugins must run as the same user, which is the normal case. A different bridge or child bridge is fine.
+
+### For plugin authors
+
+To receive motion, listen on a Unix domain socket (a named pipe on Windows) and tell your users its path. For each motion that starts, this plugin connects, writes one line of JSON ending in a newline, `{"input":"<name>"}`, and waits up to two seconds for one line back:
+
+| Answer | Meaning |
+| --- | --- |
+| `ok` | Taken |
+| `unknown input` | No input of that name (logged once, as a warning) |
+| `not ready` | Not ready yet (logged once) |
+| `busy` | Not taken this time; not logged |
+| `bad request` | The line wasn't understood (logged once) |
+
+Anything else, no answer, or no socket counts as nothing listening (logged once, until a message gets through). A device whose motion repeats within a second sends one message. Keep the socket private to the Homebridge user (for example in a folder of your own in the storage folder, mode 0700), as anything that can write to it can report motion.
 
 ## Media configuration
 

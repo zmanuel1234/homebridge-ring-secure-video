@@ -28,8 +28,8 @@
       <p class="small mb-2" style="opacity: 0.85">
         The devices the plugin found when it last started, with the ID the log shows (the one
         <em>Hide Devices</em> takes). To pass a motion sensor's, camera's or doorbell's motion to another
-        plugin (homebridge-brilliant-local 0.2.11 or later), add the name of a <em>motion input</em> under
-        its device: the same name as under <em>Motion inputs</em> on that plugin's Rules tab. Each change
+        plugin, set that plugin's socket under <em>Pass Motion to Another Plugin</em> on the Settings tab,
+        then add the name of one of its <em>motion inputs</em> under the device. Each change
         is saved at once, together with any unsaved changes on the Settings tab. Restart the Ring bridge
         afterwards.
       </p>
@@ -290,7 +290,7 @@
     box.append(
       el(
         'div',
-        current.length ? "Its motion goes to these Brilliant Local motion inputs:" : "Its motion isn't passed on yet.",
+        current.length ? "Its motion goes to these motion inputs:" : "Its motion isn't passed on yet.",
         'small dev-note',
       ),
     )
@@ -400,6 +400,10 @@
         .map((d) => deviceRow(d, config?.motionForward, names))
       const when = list.updated ? new Date(list.updated).toLocaleString() : ''
       const notes = []
+      const socket = typeof config?.motionForwardSocket === 'string' ? config.motionForwardSocket.trim() : ''
+      const noSocket = socket
+        ? []
+        : [el('p', "No socket of another plugin is set (Pass Motion to Another Plugin, on the Settings tab), so motion isn't passed on yet.", 'alert alert-warning small mt-0 mb-2')]
       const orphans = orphanLines(config?.motionForward, list.devices, names)
       if (orphans.length) notes.push(orphanBox(orphans))
       const motionCount = list.devices.filter((d) => d.motion).length
@@ -408,7 +412,7 @@
         notes.push(el('p', 'A Ring location could not be set up at that start, so its devices are missing here. Restart the Ring bridge and click Refresh the list.', 'alert alert-warning small mt-2 mb-0'))
       }
       notes.push(el('p', when ? `Listed when the plugin started on ${when}.` : '', 'mt-2 mb-0 dev-note'))
-      box.replaceChildren(countNote, ...rows, ...notes)
+      box.replaceChildren(...noSocket, countNote, ...rows, ...notes)
       if (options.focusId) {
         const again = [...box.querySelectorAll('input[data-device-id]')].find((n) => n.dataset.deviceId === options.focusId)
         again?.focus()

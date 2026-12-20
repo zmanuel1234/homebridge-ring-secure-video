@@ -24,7 +24,7 @@ import { Chime } from './chime.js'
 import { BrightnessOnly } from './brightness-only.js'
 import { ContactSensor } from './contact-sensor.js'
 import { MotionSensor } from './motion-sensor.js'
-import { MotionForwarder, isMotionSource, motionInputSocketPath, parseMotionForward } from './motion-forward.js'
+import { MotionForwarder, isMotionSource, parseMotionForward, resolveMotionSocket } from './motion-forward.js'
 import { writeDeviceList, type ListedDevice } from './device-list.js'
 import { Lock } from './lock.js'
 import { SmokeAlarm } from './smoke-alarm.js'
@@ -631,11 +631,17 @@ export class RingPlatform implements DynamicPlatformPlugin {
     }
 
     try {
-      this.motionForwarder = new MotionForwarder(
-        parseMotionForward(config.motionForward, (message) => this.log.warn(message)),
-        motionInputSocketPath(api.user.storagePath()),
-        this.log,
-      )
+      const warn = (message: string) => this.log.warn(message),
+        entries = parseMotionForward(config.motionForward, warn),
+        socketPath = resolveMotionSocket(config.motionForwardSocket, api.user.storagePath(), warn)
+      if (entries.length && socketPath) {
+        this.motionForwarder = new MotionForwarder(entries, socketPath, this.log)
+      } else if (entries.length && (config.motionForwardSocket ?? '').toString().trim() === '') {
+        // No default: the other plugin's socket has to be named
+        warn(
+          'Pass Motion to Another Plugin has lines, but no socket of the other plugin is set (motionForwardSocket); motion is not passed on.',
+        )
+      }
     } catch (e) {
       // A bonus feature: the Ring accessories don't depend on it
       this.log.warn(`Motion forwarding is off: ${describeError(e)}`)

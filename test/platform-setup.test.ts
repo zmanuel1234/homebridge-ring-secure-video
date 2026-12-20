@@ -706,6 +706,7 @@ test('motionForward takes the ID the log shows, and the list of devices is saved
       storagePath: dir,
       config: {
         hideDeviceIds: [hapNodejs.uuid.generate('c1')],
+        motionForwardSocket: 'other-plugin/motion-input.sock',
         motionForward: [
           { device: motionUuid, input: 'Hallway Ring' },
           { device: 'Nothing Like This', input: 'Nowhere' },
@@ -731,6 +732,44 @@ test('motionForward takes the ID the log shows, and the list of devices is saved
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('motionForward without a socket passes nothing on and says so once; with one it forwards', async () => {
+  const location = fakeRingLocation(),
+    motion = () =>
+      new RingDevice(
+        fake<RingDeviceArgs[0]>({ zid: 'm1', name: 'Hallway Motion Sensor', deviceType: 'sensor.motion', faulted: false }),
+        fake<RingDeviceArgs[1]>(location),
+        'asset-1',
+      ),
+    lines = [{ device: 'Hallway Motion Sensor', input: 'Hallway Ring' }],
+    noSocket = (m: string) => m.includes('no socket of the other plugin is set')
+  for (const socket of [undefined, '', '  ']) {
+    const device = motion(),
+      { platform, log } = platformWith([fakeLocation('Home', async () => [device])], [], {
+        config: { motionForward: lines, ...(socket === undefined ? {} : { motionForwardSocket: socket }) },
+      })
+    await platform.connectToApi()
+    assert.equal(log.warnings.filter(noSocket).length, 1, log.warnings.join('\n'))
+    assert.ok(!log.infos.some((m) => m.startsWith('Forwarding motion')))
+  }
+  // A bad socket value is said as such, not as a missing one
+  const bad = platformWith([fakeLocation('Home', async () => [motion()])], [], {
+    config: { motionForward: lines, motionForwardSocket: 7 },
+  })
+  await bad.platform.connectToApi()
+  assert.ok(bad.log.warnings.some((m) => m.includes('motionForwardSocket is not text')))
+  assert.ok(!bad.log.warnings.some(noSocket))
+  // No lines: nothing is said about the socket
+  const none = platformWith([fakeLocation('Home', async () => [motion()])], [])
+  await none.platform.connectToApi()
+  assert.ok(!none.log.warnings.some((m) => m.includes('socket')))
+  const set = platformWith([fakeLocation('Home', async () => [motion()])], [], {
+    config: { motionForward: lines, motionForwardSocket: '/run/other/m.sock' },
+  })
+  await set.platform.connectToApi()
+  assert.ok(set.log.infos.includes('Forwarding motion from Hallway Motion Sensor to the input "Hallway Ring"'))
+  assert.ok(!set.log.warnings.some(noSocket))
 })
 
 test('when a location failed to load the list is still saved, marked as partial, and the others are set up', async () => {
