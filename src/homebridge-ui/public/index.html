@@ -401,7 +401,8 @@
       const when = list.updated ? new Date(list.updated).toLocaleString() : ''
       const notes = []
       const socket = typeof config?.motionForwardSocket === 'string' ? config.motionForwardSocket.trim() : ''
-      const noSocket = socket
+      const hasLines = Array.isArray(config?.motionForward) && config.motionForward.length > 0
+      const noSocket = socket || !hasLines
         ? []
         : [el('p', "No socket of another plugin is set (Pass Motion to Another Plugin, on the Settings tab), so motion isn't passed on yet.", 'alert alert-warning small mt-0 mb-2')]
       const orphans = orphanLines(config?.motionForward, list.devices, names)

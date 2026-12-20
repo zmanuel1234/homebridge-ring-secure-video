@@ -359,7 +359,7 @@
         "type": "string",
         "maxLength": 300,
         "placeholder": "e.g. other-plugin/motion-input.sock",
-        "description": "Where the plugin that receives the motion listens: the path its documentation gives, either absolute or inside Homebridge's storage folder. No default: motion is not passed on until this is set."
+        "description": "Where the plugin that receives the motion listens: the path its documentation gives, either absolute or relative to Homebridge's storage folder. No default: motion is not passed on until this is set."
       },
       "hideDeviceIds": {
         "title": "Hide Device ID",

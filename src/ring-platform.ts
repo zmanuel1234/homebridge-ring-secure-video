@@ -633,14 +633,17 @@ export class RingPlatform implements DynamicPlatformPlugin {
     try {
       const warn = (message: string) => this.log.warn(message),
         entries = parseMotionForward(config.motionForward, warn),
-        socketPath = resolveMotionSocket(config.motionForwardSocket, api.user.storagePath(), warn)
-      if (entries.length && socketPath) {
-        this.motionForwarder = new MotionForwarder(entries, socketPath, this.log)
-      } else if (entries.length && (config.motionForwardSocket ?? '').toString().trim() === '') {
-        // No default: the other plugin's socket has to be named
-        warn(
-          'Pass Motion to Another Plugin has lines, but no socket of the other plugin is set (motionForwardSocket); motion is not passed on.',
-        )
+        socket = config.motionForwardSocket as unknown
+      if (entries.length) {
+        if (socket === undefined || socket === null || (typeof socket === 'string' && !socket.trim())) {
+          // No default: the other plugin's socket has to be named
+          warn(
+            'Pass Motion to Another Plugin has lines, but no socket of the other plugin is set (motionForwardSocket); motion is not passed on.',
+          )
+        } else {
+          const socketPath = resolveMotionSocket(socket, api.user.storagePath(), warn)
+          if (socketPath) this.motionForwarder = new MotionForwarder(entries, socketPath, this.log)
+        }
       }
     } catch (e) {
       // A bonus feature: the Ring accessories don't depend on it

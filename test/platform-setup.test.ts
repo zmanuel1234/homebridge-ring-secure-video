@@ -753,17 +753,21 @@ test('motionForward without a socket passes nothing on and says so once; with on
     assert.equal(log.warnings.filter(noSocket).length, 1, log.warnings.join('\n'))
     assert.ok(!log.infos.some((m) => m.startsWith('Forwarding motion')))
   }
-  // A bad socket value is said as such, not as a missing one
-  const bad = platformWith([fakeLocation('Home', async () => [motion()])], [], {
-    config: { motionForward: lines, motionForwardSocket: 7 },
-  })
-  await bad.platform.connectToApi()
-  assert.ok(bad.log.warnings.some((m) => m.includes('motionForwardSocket is not text')))
-  assert.ok(!bad.log.warnings.some(noSocket))
-  // No lines: nothing is said about the socket
-  const none = platformWith([fakeLocation('Home', async () => [motion()])], [])
-  await none.platform.connectToApi()
-  assert.ok(!none.log.warnings.some((m) => m.includes('socket')))
+  // A bad socket value is said as such, once, not as a missing one
+  for (const value of [7, [], [' ']]) {
+    const bad = platformWith([fakeLocation('Home', async () => [motion()])], [], {
+      config: { motionForward: lines, motionForwardSocket: value },
+    })
+    await bad.platform.connectToApi()
+    assert.equal(bad.log.warnings.filter((m) => m.includes('motionForwardSocket is not text')).length, 1)
+    assert.ok(!bad.log.warnings.some(noSocket))
+  }
+  // No lines: nothing is said about the socket, even a bad one
+  for (const config of [{}, { motionForwardSocket: 7 }]) {
+    const none = platformWith([fakeLocation('Home', async () => [motion()])], [], { config })
+    await none.platform.connectToApi()
+    assert.ok(!none.log.warnings.some((m) => m.includes('ocket')), none.log.warnings.join('\n'))
+  }
   const set = platformWith([fakeLocation('Home', async () => [motion()])], [], {
     config: { motionForward: lines, motionForwardSocket: '/run/other/m.sock' },
   })

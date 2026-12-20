@@ -4,7 +4,8 @@
 
 Passing motion on is no longer tied to one plugin: any plugin can listen for it.
 
-- New setting **Socket of the Other Plugin** (`motionForwardSocket`), under Pass Motion to Another Plugin: the socket the receiving plugin listens on, absolute or inside Homebridge's storage folder. **There is no default any more**: until now motion always went to homebridge-brilliant-local's `brilliant-local/motion-input.sock`. If you pass motion to homebridge-brilliant-local, set this to `brilliant-local/motion-input.sock`, or nothing is passed on (the log and the Devices tab say so).
+- **Breaking:** if you pass Ring motion to homebridge-brilliant-local, set **Socket of the Other Plugin** (`motionForwardSocket`) to `brilliant-local/motion-input.sock` after updating, or motion is no longer passed on (the log and the Devices tab say so).
+- New setting **Socket of the Other Plugin** (`motionForwardSocket`), under Pass Motion to Another Plugin: the socket the receiving plugin listens on, absolute or relative to Homebridge's storage folder. There is no default: until now motion always went to homebridge-brilliant-local's `brilliant-local/motion-input.sock`.
 - The README documents the protocol for plugin authors (one JSON line out, one answer back), and the settings, the Devices tab and the log no longer name one plugin.
 
 ## 1.8.1 - 2026-12-18
