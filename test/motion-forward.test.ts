@@ -104,6 +104,16 @@ async function withSocket(
   }
 }
 
+test('sending an end of motion: one JSON line with "cleared"', async () => {
+  await withSocket(
+    () => 'ok',
+    async (path, lines) => {
+      assert.equal(await sendMotionInput(path, 'Known', true), 'ok')
+      assert.deepEqual(lines, ['{"cleared":"Known"}'])
+    },
+  )
+})
+
 test('sending an input name: one JSON line out, the answer back', async () => {
   await withSocket(
     (line) => ((JSON.parse(line) as { input: string }).input === 'Known' ? 'ok' : 'unknown input'),
@@ -180,11 +190,17 @@ function forwarder(entries: { device: string; input: string }[]) {
       warn: (m: string) => said.push(`warn: ${m}`),
       debug: () => undefined,
     },
-    f = new MotionForwarder(entries, '/nowhere/m.sock', log, async (_path, input) => {
+    ends: string[] = [],
+    endResults: SendResult[] = [],
+    f = new MotionForwarder(entries, '/nowhere/m.sock', log, async (_path, input, cleared) => {
+      if (cleared) {
+        ends.push(input)
+        return endResults.shift() ?? 'ok'
+      }
       sent.push(input)
       return results.shift() ?? 'ok'
     })
-  return { f, sent, said, results }
+  return { f, sent, said, results, ends, endResults }
 }
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve))
@@ -204,7 +220,67 @@ test('a motion sensor: only the moment motion starts is sent, and not what was o
   set(true) // the same state again
   set(false)
   await tick()
-  assert.deepEqual(sent, ['Hallway Ring']) // motion ending sends nothing
+  assert.deepEqual(sent, ['Hallway Ring']) // motion ending is not motion
+  f.stop()
+})
+
+test('a motion sensor: the end of its motion is sent as an end, not at start, and not for a camera', async () => {
+  const { device, set } = sensor('z11', 'Stairs Motion', 'sensor.motion', true),
+    { f, sent, ends } = forwarder([{ device: 'Stairs Motion', input: 'Stairs' }])
+  f.attach([{ device, id: 'z11', name: 'Stairs Motion' }])
+  await tick()
+  assert.deepEqual(ends, [], 'already on at start: no end sent for it yet, and nothing at start')
+  set(false) // it was on at start: its end is real, so it is sent
+  await tick()
+  assert.deepEqual(ends, ['Stairs'])
+  set(true)
+  set(false)
+  await tick()
+  assert.deepEqual([sent, ends], [['Stairs'], ['Stairs', 'Stairs']])
+  f.stop()
+  const cam = camera(),
+    c = forwarder([{ device: 'Front Door', input: 'Door Ring' }])
+  c.f.attach([{ device: cam, id: '7camera', name: 'Front Door' }])
+  cam.processPushNotification(motionPush(2))
+  await tick()
+  assert.deepEqual(c.sent, ['Door Ring'])
+  assert.deepEqual(c.ends, [], 'a camera sends no end')
+  c.f.stop()
+  cam.disconnect?.()
+})
+
+test('two sensors feeding one input: its end is sent only when both have cleared', async () => {
+  const a = sensor('z13', 'Stairs A', 'sensor.motion'),
+    b = sensor('z14', 'Stairs B', 'sensor.motion'),
+    { f, ends } = forwarder([{ device: 'Stairs A', input: 'Stairs' }, { device: 'Stairs B', input: 'Stairs' }])
+  f.attach([{ device: a.device, id: 'z13', name: 'Stairs A' }, { device: b.device, id: 'z14', name: 'Stairs B' }])
+  a.set(false)
+  b.set(false)
+  a.set(true)
+  b.set(true)
+  a.set(false)
+  await tick()
+  assert.deepEqual(ends, [], 'B is still in motion')
+  b.set(false)
+  await tick()
+  assert.deepEqual(ends, ['Stairs'])
+  f.stop()
+})
+
+test('an end that the other plugin does not understand stops ends to that input, silently; a missing plugin says nothing for an end', async () => {
+  const { device, set } = sensor('z12', 'Hall', 'sensor.motion'),
+    { f, said, ends, endResults } = forwarder([{ device: 'Hall', input: 'Hall In' }])
+  f.attach([{ device, id: 'z12', name: 'Hall' }])
+  set(false)
+  endResults.push('unreachable', 'bad request')
+  for (let i = 0; i < 3; i++) {
+    set(true)
+    set(false)
+    await tick()
+    await tick()
+  }
+  assert.deepEqual(ends, ['Hall In', 'Hall In'], 'after "bad request", no more ends')
+  assert.equal(said.filter((m) => m.startsWith('warn:')).length, 0, 'no warning about ends')
   f.stop()
 })
 

@@ -12,7 +12,10 @@ import { RingCamera, RingDevice, RingDeviceType } from 'ring-client-api'
  * The protocol, for any plugin that wants to listen: each time a device's motion starts, the
  * plugin connects, writes one line `{"input":"<name>"}` (JSON, ending in a newline), and reads
  * one line back: `ok`, `unknown input`, `not ready`, `busy` or `bad request`. Anything else, no
- * answer within two seconds, or no socket, counts as nothing listening.
+ * answer within two seconds, or no socket, counts as nothing listening. When a motion sensor's
+ * motion ends it sends `{"cleared":"<name>"}` the same way, and says nothing about the answer: a
+ * listener that doesn't know it answers `bad request`, after which no more ends are sent to that
+ * input until the plugin restarts. Cameras send no end (Ring only tells of their motion).
  *
  * Best effort and silent: Ring's own accessories never depend on it, and a plugin that isn't
  * installed or isn't running (no socket) is not an error. What is sent is only that the input
@@ -104,7 +107,7 @@ export type SendResult = 'ok' | 'unknown input' | 'not ready' | 'busy' | 'bad re
  * more than SEND_TIMEOUT_MS: no socket, a refused connection, a slow or odd answer are all
  * 'unreachable'.
  */
-export function sendMotionInput(socketPath: string, input: string): Promise<SendResult> {
+export function sendMotionInput(socketPath: string, input: string, cleared = false): Promise<SendResult> {
   return new Promise((resolve) => {
     let answer = '',
       done = false
@@ -121,7 +124,7 @@ export function sendMotionInput(socketPath: string, input: string): Promise<Send
     timer.unref()
     socket.unref()
     socket.setEncoding('utf8')
-    socket.on('connect', () => socket.write(`${JSON.stringify({ input })}\n`))
+    socket.on('connect', () => socket.write(`${JSON.stringify(cleared ? { cleared: input } : { input })}\n`))
     socket.on('data', (chunk: string) => {
       answer += chunk
       const end = answer.indexOf('\n')
@@ -165,7 +168,7 @@ export function isMotionSource(device: unknown) {
   )
 }
 
-/** Each moment motion starts (not its first report when it is already on, and not its end). */
+/** A device's motion, on and off, as Ring reports it (the forwarder picks out starts and ends). */
 function motionStarts(device: unknown): Observable<boolean> | undefined {
   if (device instanceof RingCamera) return device.onMotionDetected
   if (device instanceof RingDevice) {
@@ -179,6 +182,10 @@ export class MotionForwarder {
   private readonly matched = new Set<number>()
   private readonly lastSent = new Map<string, number>()
   private readonly warned = new Set<string>()
+  /** Inputs whose listener didn't understand an end of motion: none are sent to them any more. */
+  private readonly noEnds = new Set<string>()
+  /** Per input, the sensors feeding it that are in motion: its end is sent only when the last of them clears. */
+  private readonly inMotion = new Map<string, Set<object>>()
   private stopped = false
 
   constructor(
@@ -221,15 +228,24 @@ export class MotionForwarder {
       this.log.warn(`Motion forwarding: ${name} is not a motion sensor or camera, so it is not forwarded.`)
       return
     }
+    // Only a motion sensor has a real end; a camera's "no motion" is a timeout of Ring's alert
+    const ends = !(device instanceof RingCamera)
     for (const { entry } of lines) {
       this.log.info(`Forwarding motion from ${name} to the input "${entry.input}"`)
-      // The first value is how it is now, which is not motion that just started
+      // The first value is how it is now, which is not motion that just started (or ended)
       let last: boolean | undefined
+      const me = {},
+        busy = this.inMotion.get(entry.input) ?? new Set<object>()
+      this.inMotion.set(entry.input, busy)
       this.subscriptions.push(
         events.pipe(distinctUntilChanged()).subscribe((on) => {
-          const rising = on && last === false
+          const rising = on && last === false,
+            falling = !on && last === true
           last = on
+          if (on) busy.add(me)
+          else busy.delete(me)
           if (rising) void this.forward(entry.input)
+          else if (falling && ends && busy.size === 0) void this.forwardEnd(entry.input)
         }),
       )
     }
@@ -287,6 +303,28 @@ export class MotionForwarder {
                 ? 'the other plugin did not understand the message (update both plugins)'
                 : `nothing is listening on ${this.socketPath} (is the other plugin installed and running, with its motion inputs on?)`
         this.log.warn(`Motion could not be forwarded to the input "${input}": ${why}. This is said once until it works.`)
+      }
+    } catch {
+      // only a log that failed
+    }
+  }
+
+  /** The end of an input's motion: best effort and silent, never a warning (motion's own messages say what is wrong). */
+  private async forwardEnd(input: string) {
+    if (this.noEnds.has(input)) return
+    let result: SendResult
+    try {
+      result = await this.send(this.socketPath, input, true)
+    } catch {
+      result = 'unreachable'
+    }
+    if (this.stopped) return
+    try {
+      if (result === 'bad request') {
+        this.noEnds.add(input)
+        this.log.debug(`The other plugin does not take the end of motion; it is not sent to the input "${input}" any more`)
+      } else if (result === 'ok') {
+        this.log.debug(`End of motion forwarded to the input "${input}"`)
       }
     } catch {
       // only a log that failed

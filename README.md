@@ -129,7 +129,7 @@ To receive motion, listen on a Unix domain socket (a named pipe on Windows) and 
 | `busy` | Not taken this time; not logged |
 | `bad request` | The line wasn't understood (logged once) |
 
-Anything else, no answer, or no socket counts as nothing listening (logged once, until a message gets through). Motion for the same input within a second (from one device or several) sends one message. Keep the socket private to the Homebridge user (for example in a folder of your own in the storage folder, mode 0700, with the socket itself 0600), as anything that can write to it can report motion.
+Anything else, no answer, or no socket counts as nothing listening (logged once, until a message gets through). Motion for the same input within a second (from one device or several) sends one message. When a motion sensor's motion ends (for an input fed by several sensors, when the last of them ends), it sends `{"cleared":"<name>"}` the same way (cameras send no end: Ring only tells of their motion starting). Nothing is logged about the answer to an end; if it is `bad request` (a listener that doesn't know ends), no more ends are sent to that input until Homebridge restarts. A listener that doesn't want ends can simply answer `bad request`. Keep the socket private to the Homebridge user (for example in a folder of your own in the storage folder, mode 0700, with the socket itself 0600), as anything that can write to it can report motion.
 
 ## Media configuration
 

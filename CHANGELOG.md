@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.0 - 2026-12-20
+
+- Pass Motion to Another Plugin also sends the end of a motion sensor's motion, as `{"cleared":"<name>"}`, so the other plugin can tell how long it lasted (homebridge-brilliant-local 0.5.0-beta.6 and later write it into their sensor level log for the calibration report). For an input fed by several sensors, the end is sent when the last of them clears. Cameras and doorbells send no end. A listener that doesn't understand it answers `bad request`, and then no more ends are sent to that input until Homebridge restarts; nothing about ends is ever logged as a warning, so older listeners see no change.
+
 ## 2.0.0 - 2026-12-20
 
 Passing motion on is no longer tied to one plugin: any plugin can listen for it.
