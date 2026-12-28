@@ -57,3 +57,28 @@ export function selectHksvVideoCodec(
 
   return 'libx264'
 }
+
+export type HevcVideoEncoder = 'copy' | 'hevc_v4l2m2m' | 'hevc_videotoolbox' | 'libx265'
+
+/**
+ * Picks the lowest-cost HEVC path for the modern HAP-NodeJS 2.4+ camera form:
+ * pass through when Ring already sends HEVC, otherwise prefer a usable hardware encoder.
+ */
+export function selectHevcVideoEncoder(
+  inputIsHevc: boolean,
+  capabilities?: FfmpegCapabilities,
+): HevcVideoEncoder {
+  if (inputIsHevc) {
+    return 'copy'
+  }
+
+  if (capabilities?.encoders.has('hevc_v4l2m2m')) {
+    return 'hevc_v4l2m2m'
+  }
+
+  if (capabilities?.encoders.has('hevc_videotoolbox')) {
+    return 'hevc_videotoolbox'
+  }
+
+  return 'libx265'
+}

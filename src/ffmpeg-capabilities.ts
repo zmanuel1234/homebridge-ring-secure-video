@@ -99,9 +99,11 @@ export function getUsableEncoders(
   const usable = new Set(listed)
   if (platform !== 'linux' || !v4l2DeviceNames.some(isV4l2VideoEncoder)) {
     usable.delete('h264_v4l2m2m')
+    usable.delete('hevc_v4l2m2m')
   }
   if (platform !== 'darwin') {
     usable.delete('h264_videotoolbox')
+    usable.delete('hevc_videotoolbox')
   }
   return usable
 }
@@ -133,6 +135,10 @@ async function loadCapabilities(): Promise<FfmpegCapabilities> {
       'h264_v4l2m2m',
       'h264_videotoolbox',
       'libx264',
+      'hevc_v4l2m2m',
+      'hevc_videotoolbox',
+      'libx265',
+      'libopus',
     ]
       .filter((encoder) => capabilities.encoders.has(encoder))
       .join(',') || 'none detected'}`,

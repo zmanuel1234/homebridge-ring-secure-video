@@ -8,8 +8,9 @@ import {
   ReturnAudioTranscoder,
   RtpSplitter,
 } from '@homebridge/camera-utils'
+import type { CameraControllerLegacyOptions } from '@homebridge/hap-nodejs'
 import type {
-  CameraControllerOptions,
+  CameraController,
   CameraRecordingConfiguration,
   HDSProtocolSpecificErrorReason,
   CameraRecordingDelegate,
@@ -55,6 +56,7 @@ import {
 import {
   getHksvRecordingResolutions,
   hksvCodecNeedsCapabilities,
+  selectHevcVideoEncoder,
   selectHksvVideoCodec,
 } from './hksv-options.js'
 import { hksvRecordingQueue } from './hksv-work-queue.js'
@@ -63,7 +65,18 @@ import {
   type IngressTranscoder,
   type MediaIngressLease,
 } from './ring-media-ingress.js'
-import { normalizeMediaConfig } from './media-config.js'
+import { normalizeMediaConfig, type CameraArchitecture } from './media-config.js'
+import {
+  buildModernCameraCapabilities,
+  buildModernTierFfmpegArgs,
+  getConfiguredCameraArchitecture,
+  isHapModernCameraSupported,
+  sdpHasHevcVideo,
+  type MultiTierStreamingDelegate,
+  type TalkbackSink,
+  type Talker,
+  type TierStream,
+} from './modern-camera.js'
 
 // The package's media folder, next to dist/. fileURLToPath, not URL.pathname, which keeps %20
 // for a space and gives /C:/... on Windows.
@@ -695,28 +708,56 @@ export function shutDownCameraSources() {
 export class CameraSource
   implements CameraStreamingDelegate, CameraRecordingDelegate
 {
-  public controller
+  public controller: CameraController
+  public readonly isModern: boolean
+  public readonly architecture: CameraArchitecture
   private sessions: { [sessionKey: string]: StreamingSessionWrapper } = {}
   private cachedSnapshot?: Buffer
   private cachedSnapshotAt = 0
   private ringCamera
   private config: RingPlatformConfig
   private mediaIngress
+  private readonly accessoryUUID?: string
+  private problemSubscription?: Disposable
+  private shuttingDown = false
 
   private recordingActive = false
   private recordingConfiguration?: CameraRecordingConfiguration
   private recordingWaiters = new Map<number, () => void>()
   private activeRecordingSessions = new Map<number, () => void>()
 
-  constructor(ringCamera: RingCamera, config: RingPlatformConfig) {
+  constructor(ringCamera: RingCamera, config: RingPlatformConfig, accessoryUUID?: string) {
     this.ringCamera = ringCamera
     this.config = config
+    this.accessoryUUID = accessoryUUID
     this.mediaIngress = new RingMediaIngress(ringCamera)
     cameraSources.add(this)
 
     const enableHksv = isHksvEnabled(config, ringCamera.operatingOnBattery)
+    const modernController = this.buildModernController(enableHksv)
 
-    const controllerOptions: CameraControllerOptions = {
+    if (modernController) {
+      this.controller = modernController
+      this.isModern = true
+      this.architecture = 'modern'
+      logInfo(
+        `Using modern HAP-NodeJS 2.4+ camera architecture for ${this.ringCamera.name}${enableHksv ? ' (HKSV3 recording enabled)' : ' (live view only)'}`,
+      )
+      return
+    }
+
+    this.isModern = false
+    this.architecture = 'legacy'
+    const controllerOptions = this.buildLegacyControllerOptions(enableHksv)
+    if (enableHksv) {
+      logInfo(`HKSV services enabled for ${this.ringCamera.name}`)
+    }
+    this.controller = new hap.CameraController(controllerOptions)
+  }
+
+  private buildLegacyControllerOptions(enableHksv: boolean): CameraControllerLegacyOptions {
+    const config = this.config
+    const controllerOptions: CameraControllerLegacyOptions = {
       cameraStreamCount: getLiveViewerLimit(config, enableHksv),
       delegate: this,
       streamingOptions: {
@@ -808,10 +849,243 @@ export class CameraSource
         },
       }
 
-      logInfo(`HKSV services enabled for ${this.ringCamera.name}`)
     }
 
-    this.controller = new hap.CameraController(controllerOptions)
+    return controllerOptions
+  }
+
+  private buildModernController(enableHksv: boolean): CameraController | undefined {
+    const requested = getConfiguredCameraArchitecture(this.config)
+    if (requested !== 'modern') {
+      return undefined
+    }
+
+    if (!isHapModernCameraSupported(hap)) {
+      logInfo(
+        `${this.ringCamera.name}: media.architecture "modern" requested, but the running HAP-NodeJS does not support cameraCapabilities (requires 2.4.0+); falling back to legacy mode`,
+      )
+      return undefined
+    }
+
+    if (enableHksv && this.config.hideCameraMotionSensor) {
+      logInfo(
+        `${this.ringCamera.name}: media.architecture "modern" with HKSV recording requires a motion sensor; falling back to legacy mode because hideCameraMotionSensor is enabled`,
+      )
+      return undefined
+    }
+
+    const sensorUUID = hap.uuid.generate(
+      `${this.accessoryUUID ?? `ring-camera:${this.ringCamera.id}`}:sensor:main`,
+    )
+    const delegate: MultiTierStreamingDelegate = {
+      tierDemandStarted: (stream, signal) => this.startModernTierDemand(stream, signal),
+      talkbackStarted: (talker) => this.createModernTalkbackSink(talker),
+    }
+    const cameraCapabilities = buildModernCameraCapabilities({
+      sensorUUID,
+      config: this.config,
+      enableRecording: enableHksv,
+      hapInstance: hap,
+      delegate,
+      snapshot: async (_request, signal) => {
+        let snapshot = await this.getCurrentSnapshot()
+        if (
+          !snapshot &&
+          !signal.aborted &&
+          !this.ringCamera.isOffline &&
+          !this.ringCamera.snapshotsAreBlocked &&
+          !hasSnapshotsFromStream(this.ringCamera)
+        ) {
+          // Wait for the in-flight snapshot fetch started by getCurrentSnapshot() instead of
+          // throwing on the first request after startup.
+          await this.loadSnapshot()
+          snapshot = this.cachedSnapshot
+        }
+        if (signal.aborted) {
+          throw new Error('Snapshot request aborted')
+        }
+        if (!snapshot) {
+          throw new Error('No Snapshot Cached')
+        }
+        return snapshot
+      },
+    })
+
+    if (this.accessoryUUID && typeof hap.onCameraProblem === 'function') {
+      this.problemSubscription = hap.onCameraProblem(this.accessoryUUID, (problem) => {
+        if (problem.level === 'error') {
+          logError(`[${this.ringCamera.name}] ${problem.sentence}`)
+        } else {
+          logInfo(`[${this.ringCamera.name}] ${problem.sentence}`)
+        }
+      })
+    }
+
+    try {
+      return new hap.CameraController({
+        cameraCapabilities,
+        ...(enableHksv ? { sensors: { motion: true } } : {}),
+      })
+    } catch (error) {
+      this.problemSubscription?.[Symbol.dispose]?.()
+      this.problemSubscription = undefined
+      logError(
+        `Failed to initialize modern camera controller for ${this.ringCamera.name}; falling back to legacy mode`,
+      )
+      logError(error)
+      return undefined
+    }
+  }
+
+  private async startModernTierDemand(stream: TierStream, signal: AbortSignal): Promise<void> {
+    if (this.shuttingDown || signal.aborted) {
+      return
+    }
+
+    let ended = false
+    let lease: MediaIngressLease | undefined
+    let transcoder: IngressTranscoder | undefined
+    let ringEndedSubscription: Subscription | undefined
+    const demandAbort = new AbortController()
+    const onParentAbort = () => demandAbort.abort()
+    signal.addEventListener('abort', onParentAbort, { once: true })
+    const demandSignal = demandAbort.signal
+
+    const withDemandAbort = <T>(promise: Promise<T>): Promise<T> => {
+      if (demandSignal.aborted) {
+        return Promise.reject(getLiveStreamAbortError())
+      }
+      return new Promise<T>((resolve, reject) => {
+        const onAbort = () => reject(getLiveStreamAbortError())
+        demandSignal.addEventListener('abort', onAbort, { once: true })
+        promise.then(
+          (value) => {
+            demandSignal.removeEventListener('abort', onAbort)
+            resolve(value)
+          },
+          (error) => {
+            demandSignal.removeEventListener('abort', onAbort)
+            reject(error)
+          },
+        )
+      })
+    }
+
+    stream.defer(() => {
+      ended = true
+      signal.removeEventListener('abort', onParentAbort)
+      demandAbort.abort()
+      ringEndedSubscription?.unsubscribe()
+      ringEndedSubscription = undefined
+      transcoder?.stop()
+      transcoder = undefined
+      lease?.release()
+      lease = undefined
+    })
+
+    const label = `HKSV3 Tier ${stream.tier.id} (${this.ringCamera.name}, ${stream.reason})`
+    try {
+      lease = await this.mediaIngress.acquire(label, demandSignal)
+      if (ended || demandSignal.aborted || this.shuttingDown) {
+        return
+      }
+
+      const activeLease = lease
+      ringEndedSubscription = activeLease.session.onCallEnded.pipe(take(1)).subscribe(() => {
+        if (!ended && !this.shuttingDown) {
+          stream.fail('Ring call ended')
+          demandAbort.abort()
+        }
+      })
+
+      const [sdp, audioIsOpus] = await Promise.all([
+        activeLease.getSdp(demandSignal),
+        withDemandAbort(activeLease.session.isUsingOpus),
+      ])
+      if (ended || demandSignal.aborted || this.shuttingDown) {
+        return
+      }
+
+      const inputIsHevc = sdpHasHevcVideo(sdp)
+      const capabilities = inputIsHevc ? undefined : await withDemandAbort(getFfmpegCapabilities())
+      if (ended || demandSignal.aborted || this.shuttingDown) {
+        return
+      }
+
+      const videoEncoder = selectHevcVideoEncoder(inputIsHevc, capabilities)
+      const args = buildModernTierFfmpegArgs({
+        tier: stream.tier,
+        videoEncoder,
+        includeAudio: stream.tier.sound,
+        audioIsOpus,
+      })
+
+      logDebug(
+        `${label}: starting fMP4 tier ${stream.tier.width}x${stream.tier.height}@${stream.tier.frameRate}fps (video=${videoEncoder}, audio=${stream.tier.sound ? (audioIsOpus ? 'opus-copy' : 'libopus') : 'off'})`,
+      )
+
+      transcoder = await activeLease.createTranscoder({
+        signal: demandSignal,
+        input: args.input,
+        video: args.video,
+        audio: args.audio,
+        output: args.output,
+        stdoutCallback: (chunk) => {
+          if (!ended && !this.shuttingDown) {
+            stream.write(chunk)
+          }
+        },
+        onExit: () => {
+          if (!ended && !this.shuttingDown) {
+            stream.fail('Tier FFmpeg encoder exited')
+          }
+        },
+        label,
+      })
+    } catch (error) {
+      if (ended || demandSignal.aborted || this.shuttingDown || isAbortError(error)) {
+        return
+      }
+      logError(`Failed to start ${label}`)
+      logError(error)
+      throw error
+    }
+  }
+
+  private createModernTalkbackSink(talker: Talker): TalkbackSink {
+    const viewer = {}
+    const state = { speakerActive: false }
+    let lastCall: StreamingSession | undefined
+
+    talker.defer(() => {
+      if (lastCall) {
+        releaseTalkback(lastCall, viewer)
+        lastCall = undefined
+      }
+    })
+
+    return {
+      write: (packet: Buffer) => {
+        const call = this.mediaIngress.getActiveSession()
+        if (!call) {
+          return
+        }
+        if (lastCall && lastCall !== call) {
+          releaseTalkback(lastCall, viewer)
+          state.speakerActive = false
+        }
+        lastCall = call
+        sendTalkbackPacket(call, viewer, state, packet)
+      },
+    }
+  }
+
+  updateMotionDetected(detected: boolean) {
+    this.controller.updateMotionDetected?.(detected)
+  }
+
+  updateSourceState(state: 'available' | 'away' | 'recovering') {
+    this.controller.updateSourceState?.(state)
   }
 
   private getHksvVideoArguments(capabilities?: FfmpegCapabilities) {
@@ -1613,6 +1887,9 @@ export class CameraSource
   }
 
   shutdown() {
+    this.shuttingDown = true
+    this.problemSubscription?.[Symbol.dispose]?.()
+    this.problemSubscription = undefined
     for (const timer of this.callHoldTimers ?? []) clearTimeout(timer)
     this.callHoldTimers?.clear()
     for (const [sessionId, session] of Object.entries(this.sessions)) {

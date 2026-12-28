@@ -43,6 +43,16 @@
               { "title": "quality", "enum": ["quality"] }
             ]
           },
+          "architecture": {
+            "title": "Camera architecture",
+            "type": "string",
+            "default": "legacy",
+            "description": "legacy (default) uses the traditional HAP-NodeJS SRTP/HKSV controller. modern opts into the HAP-NodeJS 2.4+ / Homebridge 2.6.0+ cameraCapabilities architecture (multi-tier HEVC + Opus fMP4 streaming, library-managed WebRTC remote views, and HKSV3 recording). Requires iOS 27+ home hubs and HEVC encoding (passthrough when Ring sends HEVC, otherwise hardware or libx265 transcoding). Automatically falls back to legacy on older HAP-NodeJS versions or when hideCameraMotionSensor is enabled with HKSV.",
+            "oneOf": [
+              { "title": "legacy (default)", "enum": ["legacy"] },
+              { "title": "modern (HAP-NodeJS 2.4+ / HKSV3, experimental)", "enum": ["modern"] }
+            ]
+          },
           "recording": {
             "title": "Recording overrides",
             "type": "object",
