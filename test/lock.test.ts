@@ -4,6 +4,7 @@ import * as hapNodejs from '@homebridge/hap-nodejs'
 import { setHap } from '../src/hap.js'
 import { Lock, LOCK_TARGET_TIMEOUT_MS } from '../src/lock.js'
 import type { RingDevice } from 'ring-client-api'
+import { BehaviorSubject } from 'rxjs'
 import { config, fake, internals, platformAccessory, serviceOf } from './helpers.js'
 
 setHap(hapNodejs)
@@ -26,6 +27,7 @@ function fakeLock(locked: string | undefined) {
   internals<{ targetRequestId: number }>(lock).targetRequestId = 0
   lock.device = {
     data: { locked },
+    location: { onConnected: new BehaviorSubject(true) },
     sendCommand: async (command: string) => {
       commands.push(command)
     },
@@ -73,6 +75,7 @@ test('asking for the state the lock is already in sets no pending target', async
 async function lockAccessory(initial: string, sendFails?: () => boolean) {
   const { BehaviorSubject } = await import('rxjs')
   const onData = new BehaviorSubject({ locked: initial })
+  const connected = new BehaviorSubject(true)
   const commands: string[] = []
   const device = {
     id: 'lock-1',
@@ -83,6 +86,7 @@ async function lockAccessory(initial: string, sendFails?: () => boolean) {
     get data() {
       return onData.value
     },
+    location: { onConnected: connected },
     sendCommand: async (command: string) => {
       commands.push(command)
       if (sendFails?.()) throw new Error('Ring hub connection lost')
@@ -96,7 +100,7 @@ async function lockAccessory(initial: string, sendFails?: () => boolean) {
     current: await service.getCharacteristic(hapNodejs.Characteristic.LockCurrentState).handleGetRequest(),
     target: await service.getCharacteristic(Target).handleGetRequest(),
   })
-  return { onData, read, service, commands, lock }
+  return { onData, read, service, commands, lock, connected }
 }
 
 test('a lock that jams and is then unlocked by hand shows unlocked, not "Locking…"', async () => {
@@ -146,7 +150,9 @@ test('a lock command that cannot be sent shows the lock again at once (dgreif/ri
   let fail = true
   const { read, service, commands } = await lockAccessory('locked', () => fail)
   const target = service.getCharacteristic(Target)
-  await target.handleSetRequest(Target.UNSECURED)
+  // the Home app gets an error ("No Response"), not a silent success
+  await assert.rejects(target.handleSetRequest(Target.UNSECURED), (status: unknown) =>
+    status === hapNodejs.HAPStatus.SERVICE_COMMUNICATION_FAILURE)
   assert.deepEqual(commands, ['lock.unlock'])
   // the rejection is logged by the characteristic wiring; let it settle
   await new Promise((resolve) => setImmediate(resolve))
@@ -182,4 +188,37 @@ test('a failed send of the newest lock command clears its pending target', async
   await assert.rejects(lock.setTargetState(Target.UNSECURED), /lost/)
   assert.equal(lock.targetState, undefined)
   assert.equal(lock.targetTimer, undefined)
+})
+
+// Homebridge's code review (homebridge/plugins#1367): during an internet outage ring-client-api would
+// wait for its connection without a limit and send the command, opening the lock, when it returns.
+test('a lock command while Ring isn\'t connected gives up after a few seconds and is never sent later', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { RING_CONNECTION_WAIT_MS } = await import('../src/ring-command.js')
+  const { read, service, commands, connected } = await lockAccessory('locked')
+  connected.next(false)
+  const target = service.getCharacteristic(Target)
+  const unlocking = target.handleSetRequest(Target.UNSECURED)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(commands, [], 'not sent while Ring is unreachable')
+  t.mock.timers.tick(RING_CONNECTION_WAIT_MS)
+  await assert.rejects(unlocking, (status: unknown) => status === hapNodejs.HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(await read(), { current: 1, target: 1 }, 'shown locked, not "Unlocking…"')
+  // The internet returns: nothing is sent
+  connected.next(true)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(commands, [])
+})
+
+test('a lock command sent while Ring reconnects goes out once the connection is back, within the wait', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { commands, connected, lock } = await lockAccessory('locked')
+  connected.next(false)
+  const unlocking = lock.setTargetState(Target.UNSECURED)
+  // a newer request during the wait replaces it: only the newest is sent
+  const locking = lock.setTargetState(Target.SECURED)
+  connected.next(true)
+  await Promise.all([unlocking, locking])
+  assert.deepEqual(commands, ['lock.lock'])
 })

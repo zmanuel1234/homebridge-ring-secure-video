@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { Subject } from 'rxjs'
+import { ReplaySubject, Subject } from 'rxjs'
 import * as hapNodejs from '@homebridge/hap-nodejs'
 import { RingDevice, RingIntercom, type RingApi, type RingCamera } from 'ring-client-api'
 import type { API, Logging, PlatformAccessory as HomebridgeAccessory } from 'homebridge'
@@ -112,6 +112,7 @@ function platformWith(
       published: [] as PlatformAccessory[],
       disconnects: 0,
       created: 0,
+      options: undefined as Record<string, unknown> | undefined,
     },
     api = fake<API>({
       on: (event: string, handler: () => void) => (events[event] = handler),
@@ -123,8 +124,9 @@ function platformWith(
     })
 
   class TestPlatform extends RingPlatform {
-    protected override createRingApi() {
+    protected override createRingApi(options: ConstructorParameters<typeof RingApi>[0]) {
       calls.created++
+      calls.options = options as unknown as Record<string, unknown>
       return fake<RingApi>({
         onRefreshTokenUpdated: new Subject(),
         getLocations: getLocations ?? (async () => locations),
@@ -816,4 +818,40 @@ test('the device list marks devices hidden by onlyDeviceTypes, and a complete li
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+// Homebridge's code review (homebridge/plugins#1367)
+function modeLocation(supports: () => Promise<boolean>) {
+  return {
+    ...fakeLocation('Home', async () => []),
+    supportsLocationModeSwitching: supports,
+    onLocationMode: new ReplaySubject<string>(1),
+    getLocationMode: async () => ({ mode: 'home' }),
+  }
+}
+const cachedMode = () => new PlatformAccessory('Home Mode', hapNodejs.uuid.generate('loc-Homemode'))
+
+test('ring-client-api doesn\'t poll the location mode (its polling doesn\'t catch a failed read): the Mode accessory does', async () => {
+  const { platform, calls } = platformWith([fakeLocation('Home', async () => [])])
+  await platform.connectToApi()
+  assert.ok(calls.options && 'locationModePollingSeconds' in calls.options)
+  assert.equal(calls.options.locationModePollingSeconds, undefined)
+})
+
+test('a failed check for location modes keeps the Mode accessory; only Ring saying there are none removes it', async () => {
+  const failing = platformWith([modeLocation(async () => {
+    throw new Error('Request failed with status 500')
+  })], [cachedMode()])
+  await failing.platform.connectToApi()
+  assert.deepEqual(failing.calls.unregistered, [], 'kept, with its room and automations')
+
+  const none = platformWith([modeLocation(async () => false)], [cachedMode()])
+  await none.platform.connectToApi()
+  assert.deepEqual(none.calls.unregistered.map((a) => a.displayName), ['Home Mode'], 'Ring says no modes: removed')
+
+  const fresh = platformWith([modeLocation(async () => {
+    throw new Error('Request failed with status 500')
+  })])
+  await fresh.platform.connectToApi()
+  assert.deepEqual(fresh.calls.registered, [], 'not added without an answer either')
 })

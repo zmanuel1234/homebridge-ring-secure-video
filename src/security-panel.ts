@@ -9,6 +9,7 @@ import { allAlarmStates, RingDeviceType } from 'ring-client-api'
 import { hap } from './hap.js'
 import type { RingPlatformConfig } from './config.js'
 import type { PlatformAccessory } from 'homebridge'
+import { RingCommandError, waitForConnection } from './ring-command.js'
 import { logError, logInfo } from 'ring-client-api/util'
 import type { Subscription } from 'rxjs'
 import { filter } from 'rxjs'
@@ -118,7 +119,8 @@ export class SecurityPanel extends BaseDeviceAccessory {
     return this.targetingNightMode && this.config.nightModeBypassFor
   }
 
-  getTargetState({ mode }: RingDeviceData) {
+  /** undefined for a mode Ring reports that isn't known here: HomeKit keeps the last state. */
+  getTargetState({ mode }: RingDeviceData): number | undefined {
     const {
       Characteristic: { SecuritySystemTargetState: State },
     } = hap
@@ -141,11 +143,18 @@ export class SecurityPanel extends BaseDeviceAccessory {
       case 'none':
         return State.DISARM
       default:
-        return State.DISARM
+        // Not shown as disarmed: that would tell the Home app the alarm is off when it may not be
+        if (mode !== this.loggedUnknownMode) {
+          this.loggedUnknownMode = mode
+          logError(`${this.device.name} reports an unknown alarm mode (${String(mode)}): the Home app keeps the last state`)
+        }
+        return undefined
     }
   }
 
-  getCurrentState(data: RingDeviceData) {
+  private loggedUnknownMode?: unknown
+
+  getCurrentState(data: RingDeviceData): number | undefined {
     const { alarmInfo } = data
 
     if (alarmInfo && this.alarmStates.includes(alarmInfo.state)) {
@@ -278,6 +287,11 @@ export class SecurityPanel extends BaseDeviceAccessory {
           ? ' - Bypassing Sensors: ' + bypassSensorNames.join(', ')
           : ''
 
+      // Sent now or not at all: ring-client-api would wait for its connection without a limit, and
+      // during an internet outage arm or disarm when the internet returns. Not sent: logged below,
+      // and the Home app shows Ring's mode again.
+      await waitForConnection(location, `Changing ${this.device.name} to ${alarmModeNames[mode]}`)
+
       let command: Promise<void>
       if (mode === 'all') {
         logInfo(`Arming (Away) ${this.device.name}${bypassLog}`)
@@ -344,6 +358,9 @@ export class SecurityPanel extends BaseDeviceAccessory {
           commandError ? describeAlarmError(commandError) : `no answer within ${ALARM_COMMAND_TIMEOUT_MS / 1000} s`
         }`,
       )
+    } else if (commandError instanceof RingCommandError) {
+      // not sent at all (Ring not connected): nothing about sensors to say
+      logError(commandError.message)
     } else if (reportedMode !== mode) {
       logError(
         `Ring didn't change ${this.device.name} to ${alarmModeNames[mode]}: it is ${
@@ -377,13 +394,16 @@ export class SecurityPanel extends BaseDeviceAccessory {
     const service = this.getService(hap.Service.SecuritySystem),
       { data } = this.device,
       target = this.getShownTargetState(data)
-    if (this.showTargetState) {
-      this.showTargetState(target)
-    } else {
-      service.getCharacteristic(hap.Characteristic.SecuritySystemTargetState).updateValue(target)
+    if (target !== undefined) {
+      if (this.showTargetState) {
+        this.showTargetState(target)
+      } else {
+        service.getCharacteristic(hap.Characteristic.SecuritySystemTargetState).updateValue(target)
+      }
     }
-    service
-      .getCharacteristic(hap.Characteristic.SecuritySystemCurrentState)
-      .updateValue(this.getCurrentState(data))
+    const current = this.getCurrentState(data)
+    if (current !== undefined) {
+      service.getCharacteristic(hap.Characteristic.SecuritySystemCurrentState).updateValue(current)
+    }
   }
 }

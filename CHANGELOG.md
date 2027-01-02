@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.1.1 - 2027-01-02
+
+Fixes from Homebridge's code review.
+
+- **Fixed: a door unlocked during an internet outage opened by itself when the internet returned.** ring-client-api retries a request without a limit, so an intercom unlock tapped during an outage was sent once the connection came back, and a lock from the Home app didn't cancel it. Lock and alarm commands waited for Ring's connection without a limit too. Now each gives up after a few seconds and is never sent later: the intercom and the lock show an error in the Home app ("No Response"), the alarm is logged and shows Ring's mode again, and a lock cancels an intercom unlock that hasn't reached Ring. Setting the Mode accessory gives up the same way.
+- **The Mode accessory is kept when Ring doesn't answer** whether the location has modes, instead of being removed with its room and automations. Only Ring saying the location has no modes removes it.
+- **A failed read of the location mode can't stop Homebridge any more.** The plugin polls the mode itself now, and logs a failed read; ring-client-api's polling didn't catch it.
+- **An alarm mode Ring reports that the plugin doesn't know keeps the last state** (and is logged once), instead of showing the alarm as disarmed. **A thermostat with no temperature reading keeps its last one** instead of showing 22 °C, and 0 °C now shows as 0 °C (it was shown as 22 °C too).
+- ffmpeg-for-homebridge 2.2.3, with tar 8, in the lockfile: `npm audit` reports nothing.
+
 ## 2.1.0 - 2026-12-20
 
 - Pass Motion to Another Plugin also sends the end of a motion sensor's motion, as `{"cleared":"<name>"}`, so the other plugin can tell how long it lasted (homebridge-brilliant-local 0.5.0-beta.6 and later write it into their sensor level log for the calibration report). For an input fed by several sensors, the end is sent when the last of them clears. Cameras and doorbells send no end. A listener that doesn't understand it answers `bad request`, and then no more ends are sent to that input until Homebridge restarts; nothing about ends is ever logged as a warning, so older listeners see no change.

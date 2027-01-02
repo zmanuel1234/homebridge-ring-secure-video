@@ -6,6 +6,9 @@ import { logError, logInfo } from 'ring-client-api/util'
 import { BaseAccessory } from './base-accessory.js'
 import { logRejection } from './log-rejection.js'
 import { toError } from './errors.js'
+import type { RingRestClient } from 'ring-client-api/rest-client'
+import { appApi } from 'ring-client-api/rest-client'
+import { sendRestCommand } from './ring-command.js'
 import { firstValueFrom, of } from 'rxjs'
 import type {
   PlatformAccessory,
@@ -48,6 +51,23 @@ export class LocationModeSwitch extends BaseAccessory<Location> {
   public readonly accessory
   public readonly config
 
+  private modePoll?: ReturnType<typeof setInterval>
+
+  /**
+   * ring-client-api's setLocationMode, sent so that it gives up (sendRestCommand): the library's
+   * own request is retried without a limit, and would change the mode when the internet returns.
+   */
+  private async setLocationMode(mode: LocationMode) {
+    const { restClient } = this.location as unknown as { restClient: RingRestClient },
+      response = await sendRestCommand<{ mode: LocationMode }>(
+        restClient,
+        { method: 'POST', url: appApi(`mode/location/${this.location.id}`), json: { mode } },
+        `Setting ${this.location.name} Mode to ${mode}`,
+      )
+    if (response?.mode) this.location.onLocationMode.next(response.mode)
+    return response
+  }
+
   constructor(
     location: Location,
     accessory: PlatformAccessory,
@@ -58,6 +78,28 @@ export class LocationModeSwitch extends BaseAccessory<Location> {
     this.accessory = accessory
     this.config = config
     this.device = location // for use in BaseAccessory
+
+    // Polled here rather than by ring-client-api, whose polling doesn't catch a failed read (an
+    // unhandled rejection can stop Homebridge). One read at a time: during an outage ring-client-api
+    // keeps retrying a read until the internet returns.
+    const pollingSeconds = config.locationModePollingSeconds
+    if (pollingSeconds) {
+      let reading = false
+      this.modePoll = setInterval(() => {
+        if (reading) return
+        reading = true
+        location
+          .getLocationMode()
+          .catch((e: unknown) => {
+            logError(`Failed to retrieve location mode for ${location.name}`)
+            logError(e)
+          })
+          .finally(() => {
+            reading = false
+          })
+      }, pollingSeconds * 1000)
+      this.modePoll.unref?.()
+    }
 
     const {
         Characteristic,
@@ -179,13 +221,13 @@ export class LocationModeSwitch extends BaseAccessory<Location> {
 
           if (state === State.AWAY_ARM) {
             logInfo(`Setting ${this.location.name} Mode to away`)
-            await this.location.setLocationMode('away')
+            await this.setLocationMode('away')
           } else if (state === State.DISARM) {
             logInfo(`Setting ${this.location.name} Mode to disarmed`)
-            await this.location.setLocationMode('disarmed')
+            await this.setLocationMode('disarmed')
           } else {
             logInfo(`Setting ${this.location.name} Mode to home`)
-            await this.location.setLocationMode('home')
+            await this.setLocationMode('home')
           }
         } catch (e) {
           logError('Failed to set location mode for ' + location.name)

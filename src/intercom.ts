@@ -9,6 +9,8 @@ import { concatMap, exhaustMap, filter, map, share, throttleTime } from 'rxjs/op
 import { EMPTY, interval, merge, Subject } from 'rxjs'
 import { CameraSource, isHksvEnabled } from './camera-source.js'
 import type { RingRestClient } from 'ring-client-api/rest-client'
+import { commandsApi } from 'ring-client-api/rest-client'
+import { sendRestCommand } from './ring-command.js'
 
 /**
  * The parts of ring-client-api's RingIntercom that its types mark private but that are public at
@@ -149,9 +151,36 @@ export const SAME_PRESS_MS = 15_000
 /** How often Intercom Video asks Ring for an active ding (its ding pushes don't always arrive). */
 const DING_POLL_INTERVAL_MS = 5000
 
+/**
+ * ring-client-api's RingIntercom.unlock(), sent so that it gives up (sendRestCommand): the library's
+ * own request is retried without a limit, and would open the door when the internet returns.
+ */
+export function unlockDoor(device: RingIntercom, cancel?: AbortSignal) {
+  const { restClient } = device as unknown as { restClient: RingRestClient }
+  return sendRestCommand(
+    restClient,
+    {
+      method: 'PUT',
+      url: commandsApi(`devices/${device.id}/device_rpc`),
+      json: {
+        command_name: 'device_rpc',
+        request: {
+          jsonrpc: '2.0',
+          method: 'unlock_door',
+          params: { door_id: 0, user_id: 0 },
+        },
+      },
+    },
+    `Unlocking ${device.name}`,
+    cancel,
+  )
+}
+
 export class Intercom extends BaseDataAccessory<RingIntercom> {
   private unlocking = false
   private unlockTimeout?: ReturnType<typeof setTimeout>
+  /** An unlock from HomeKit not yet answered by Ring: a lock from HomeKit cancels it. */
+  private unlockRequest?: AbortController
   private autoOpen = false
 
   public readonly device
@@ -325,24 +354,34 @@ export class Intercom extends BaseDataAccessory<RingIntercom> {
       characteristicType: LockTargetState,
       serviceType: lockService,
       getValue: () => this.getLockState(),
+      // An unlock that doesn't reach Ring within a few seconds is an error in the Home app
+      errorToHome: true,
       setValue: async (state: number) => {
         clearTimeout(this.unlockTimeout)
+        this.unlockRequest?.abort()
 
         if (state === LockTargetState.UNSECURED) {
           logInfo(`Unlocking ${device.name}`)
           this.unlocking = true
+          const request = (this.unlockRequest = new AbortController())
 
           try {
-            const response = await device.unlock()
+            const response = await unlockDoor(device, request.signal)
             logInfo(`Unlock response: ${JSON.stringify(response)}`)
             markAsUnlocked()
           } catch (e) {
-            logError(e)
-            this.unlocking = false
-            syncLockState()
+            // Not sent (no answer within a few seconds, or cancelled by a lock): the door stays shut
+            if (this.unlockRequest === request) {
+              this.unlocking = false
+              syncLockState()
+            }
+            throw e
+          } finally {
+            if (this.unlockRequest === request) this.unlockRequest = undefined
           }
         } else {
-          // If the user locks the door from the home app, we can't do anything but set the states back to "locked"
+          // A lock from the Home app cancels an unlock still on its way (above); Ring can't lock
+          // the door, so the states are set back to "locked"
           this.unlocking = false
           lockService
             .getCharacteristic(Characteristic.LockCurrentState)
@@ -373,8 +412,7 @@ export class Intercom extends BaseDataAccessory<RingIntercom> {
     onDingDetected.pipe(throttleTime(15000)).subscribe(() => {
       if (this.autoOpen) {
         logInfo(`Auto-opening ${device.name}`)
-        device
-          .unlock()
+        unlockDoor(device)
           .then((response) =>
             logInfo(`Auto-open unlock response: ${JSON.stringify(response)}`),
           )

@@ -19,12 +19,14 @@ interface FakeLocation {
   onLocationMode: Observable<string>
   getLocationMode: () => Promise<{ mode: string | undefined }>
   setLocationMode: (mode: string) => Promise<unknown>
+  /** The plugin sends mode changes itself (so they give up): routed to setLocationMode. */
+  restClient: { request: (options: { json?: { mode?: string }; signal?: AbortSignal }) => Promise<unknown> }
 }
 
 /** Ring reports a mode on the location's current mode stream (Ring's BehaviorSubject). */
 const reportMode = (location: FakeLocation, mode: string) => (location.onLocationMode as BehaviorSubject<string>).next(mode)
 
-function setup(t: test.TestContext, setLocationMode: (mode: string) => Promise<unknown>) {
+function setup(t: test.TestContext, setLocationMode: (mode: string) => Promise<unknown>, settings: Record<string, unknown> = {}) {
   const unhandled: unknown[] = []
   const onUnhandled = (e: unknown) => unhandled.push(e)
   process.on('unhandledRejection', onUnhandled)
@@ -38,10 +40,11 @@ function setup(t: test.TestContext, setLocationMode: (mode: string) => Promise<u
       // the current mode, while the stream is still Ring's (a BehaviorSubject)
       getLocationMode: async () => ({ mode: (location.onLocationMode as Partial<BehaviorSubject<string>>).value }),
       setLocationMode,
+      restClient: { request: (options) => location.setLocationMode(options.json?.mode ?? '') },
     },
     hap = new hapNodejs.Accessory('Home Mode', hapNodejs.uuid.generate(`mode-${Math.random()}`)),
     accessory = platformAccessory(hap, 'Home Mode')
-  new LocationModeSwitch(fake<Location>(location), accessory, config({ disableLogs: true }))
+  new LocationModeSwitch(fake<Location>(location), accessory, config({ disableLogs: true, ...settings }))
   const service = serviceOf(hap, hapNodejs.Service.SecuritySystem)
   return {
     location,
@@ -194,4 +197,51 @@ test("Ring's other modes: 'disabled' (modes turned off) and 'unset' (none chosen
     assert.equal(current.value, expected, mode)
     assert.equal(target.value, expected === Current.DISARMED ? Target.DISARM : expected, mode)
   }
+})
+
+// Homebridge's code review (homebridge/plugins#1367)
+test('the mode is polled here, and a failed read is logged, not an unhandled rejection that stops Homebridge', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  let reads = 0
+  const { location, unhandled } = setup(t, async () => ({}), { locationModePollingSeconds: 20 })
+  location.getLocationMode = async () => {
+    reads++
+    throw new Error('Ring API down')
+  }
+  t.mock.timers.tick(20_000)
+  await settle()
+  t.mock.timers.tick(20_000)
+  await settle()
+  assert.equal(reads, 2, 'polled every 20 s, and still after a failure')
+  assert.deepEqual(unhandled, [])
+})
+
+test('a slow mode read isn\'t stacked by the next poll', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  let reads = 0
+  const { location } = setup(t, async () => ({}), { locationModePollingSeconds: 20 })
+  location.getLocationMode = () => {
+    reads++
+    return new Promise(() => {})
+  }
+  for (let i = 0; i < 5; i++) t.mock.timers.tick(20_000)
+  assert.equal(reads, 1)
+})
+
+test('a mode change Ring doesn\'t answer gives up after a few seconds: never sent later, and the target goes back', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { RING_COMMAND_TIMEOUT_MS } = await import('../src/ring-command.js')
+  let signal: AbortSignal | undefined
+  const { target, location, unhandled } = setup(t, async () => ({}))
+  location.restClient.request = (options) => {
+    signal = options.signal
+    return new Promise(() => {})
+  }
+  await write(target, Target.AWAY_ARM)
+  await settle()
+  t.mock.timers.tick(RING_COMMAND_TIMEOUT_MS)
+  await settle()
+  assert.equal(signal?.aborted, true, 'aborted, so ring-client-api never sends it later')
+  assert.equal(target.value, Target.DISARM, 'back to the mode Ring reports')
+  assert.deepEqual(unhandled, [])
 })
