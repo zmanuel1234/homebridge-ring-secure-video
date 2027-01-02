@@ -4,6 +4,7 @@ import { distinctUntilChanged, skip } from 'rxjs/operators'
 import { hap } from './hap.js'
 import type { RingPlatformConfig } from './config.js'
 import type { PlatformAccessory } from 'homebridge'
+import { waitForConnection } from './ring-command.js'
 
 // How long a lock/unlock request from HomeKit is shown while waiting for Ring to report it
 export const LOCK_TARGET_TIMEOUT_MS = 30_000
@@ -80,10 +81,12 @@ export class Lock extends BaseDeviceAccessory {
       serviceType: Service.LockMechanism,
       getValue: (data) => this.getTargetState(data),
       setValue: (value) => this.setTargetState(value),
+      // A command that can't be sent within a few seconds is an error in the Home app
+      errorToHome: true,
     })
   }
 
-  setTargetState(state: number) {
+  async setTargetState(state: number) {
     const {
         Characteristic: { LockTargetState: State },
       } = hap,
@@ -102,6 +105,26 @@ export class Lock extends BaseDeviceAccessory {
       }, LOCK_TARGET_TIMEOUT_MS)
       // nothing to wait for when Homebridge stops
       this.targetTimer.unref?.()
+    }
+
+    // Sent now or not at all: ring-client-api would wait for its connection without a limit, and
+    // during an internet outage send the command, and open the lock, when the internet returns
+    const connecting = waitForConnection(
+      this.device.location,
+      `${command === 'lock' ? 'Locking' : 'Unlocking'} ${this.device.name}`,
+    )
+    if (connecting) {
+      try {
+        await connecting
+      } catch (error) {
+        if (requestId === this.targetRequestId) {
+          this.clearTargetState()
+          this.showTarget?.(this.getTargetState(this.device.data))
+        }
+        throw error
+      }
+      // A newer request while waiting for the connection replaces this one: only it is sent
+      if (requestId !== this.targetRequestId) return
     }
 
     // A command that couldn't be sent to the Ring hub (ring-client-api 15 reports it,

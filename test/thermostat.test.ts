@@ -75,3 +75,31 @@ test("a Ring report still on the old setpoint doesn't move the slider back", asy
   await settle(t, 10_000)
   assert.equal(target.value, 20)
 })
+
+// Homebridge's code review (homebridge/plugins#1367): a missing temperature was shown as 22 °C
+test('the current temperature: 0 °C is a reading, and a missing one keeps the last value instead of 22 °C', async () => {
+  const { RingDeviceType } = await import('ring-client-api')
+  const sensor = new BehaviorSubject<{ celsius?: number }>({ celsius: 18.5 }),
+    data: Record<string, unknown> = { name: 'Thermostat', zid: 'zid-thermostat', mode: 'heat', setPoint: 20 },
+    onData = new BehaviorSubject(data),
+    device = {
+      name: 'Thermostat',
+      zid: 'zid-thermostat',
+      get data() {
+        return onData.value
+      },
+      onData,
+      onComponentDevices: of([{ deviceType: RingDeviceType.TemperatureSensor, onData: sensor }]),
+      setInfo: async () => {},
+    },
+    hap = new hapNodejs.Accessory('Thermostat', hapNodejs.uuid.generate(`thermostat-${Math.random()}`))
+  new Thermostat(fake<RingDevice>(device), platformAccessory(hap, 'Thermostat'), config({ disableLogs: true }))
+  const current = serviceOf(hap, hapNodejs.Service.Thermostat).getCharacteristic(hapNodejs.Characteristic.CurrentTemperature)
+  assert.equal(current.value, 18.5)
+  sensor.next({ celsius: 0 })
+  assert.equal(current.value, 0, '0 °C is shown, not 22')
+  sensor.next({})
+  assert.equal(current.value, 0, 'no reading: the last one stays, not a made-up 22 °C')
+  sensor.next({ celsius: 21 })
+  assert.equal(current.value, 21)
+})

@@ -46,7 +46,7 @@ interface FakeDevice {
   name: string
   onData: BehaviorSubject<{ mode: string; other?: number }>
   readonly data: { mode: string }
-  location?: { armAway(): Promise<void>; armHome(): Promise<void>; disarm(): Promise<void>; getDevices(): Promise<unknown[]> }
+  location?: { armAway(): Promise<void>; armHome(): Promise<void>; disarm(): Promise<void>; getDevices(): Promise<unknown[]>; onConnected: BehaviorSubject<boolean> }
 }
 
 // The panel's alarm-change logic, with a fake Ring device and location. `answer(mode, report)`
@@ -80,6 +80,7 @@ function fakePanel(startMode: string, answer?: Answer) {
     armHome: () => run('some'),
     disarm: () => run('none'),
     getDevices: async () => [],
+    onConnected: new BehaviorSubject(true),
   }
   panel.device = device
   panel.config = {}
@@ -488,6 +489,7 @@ function hapPanel() {
         armAway: () => new Promise(() => {}),
         disarm: async () => {},
         getDevices: async () => [],
+        onConnected: new BehaviorSubject(true),
       },
     },
     hap = new hapNodejs.Accessory('Alarm', hapNodejs.uuid.generate(`alarm-${Math.random()}`)),
@@ -522,4 +524,35 @@ test('after a change Ring never made, the target follows Ring again', async (t) 
     assert.equal(current.value, Current.STAY_ARM, `current (${oldModeReport})`)
     assert.equal(target.value, State.STAY_ARM, `target (${oldModeReport})`)
   }
+})
+
+// Homebridge's code review (homebridge/plugins#1367): during an internet outage ring-client-api
+// would wait for its connection without a limit, and arm or disarm when the internet returns.
+test('an alarm change while Ring isn\'t connected is not sent, then or later: logged, and HomeKit gets Ring\'s mode back', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  const { RING_CONNECTION_WAIT_MS } = await import('../src/ring-command.js')
+  const { panel, device, commands, shown } = fakePanel('some')
+  device.location!.onConnected.next(false)
+  const done = panel.setTargetState(State.DISARM)
+  t.mock.timers.tick(ALARM_TARGET_SETTLE_MS)
+  await settle()
+  assert.deepEqual(commands, [], 'nothing sent while Ring is unreachable')
+  t.mock.timers.tick(RING_CONNECTION_WAIT_MS)
+  await done
+  assert.deepEqual(commands, [])
+  assert.deepEqual(errors(), ['Changing Alarm to disarmed: not connected to Ring for 5 s, so it was not sent'])
+  assert.equal(shown.target.at(-1), State.STAY_ARM, 'the slider goes back to the mode Ring reports')
+  device.location!.onConnected.next(true)
+  await settle()
+  assert.deepEqual(commands, [], 'and nothing is sent when the internet returns')
+})
+
+test('an unknown alarm mode from Ring keeps the last state instead of showing the alarm as off', () => {
+  const { panel } = fakePanel('some')
+  assert.equal(panel.getTargetState({ mode: 'some' }), State.STAY_ARM)
+  assert.equal(panel.getTargetState({ mode: 'something-new' }), undefined, 'HomeKit keeps the last value')
+  assert.equal(panel.getCurrentState({ mode: 'something-new' }), undefined)
+  assert.deepEqual(errors(), ['Alarm reports an unknown alarm mode (something-new): the Home app keeps the last state'])
+  panel.getTargetState({ mode: 'something-new' })
+  assert.equal(errors().length, 1, 'logged once')
 })

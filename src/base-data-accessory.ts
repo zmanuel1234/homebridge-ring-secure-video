@@ -1,5 +1,6 @@
 import type { CharacteristicType, ServiceType } from './base-accessory.js'
 import { BaseAccessory } from './base-accessory.js'
+import { hap } from './hap.js'
 import type { Observable } from 'rxjs'
 import { merge, Subject } from 'rxjs'
 import type {
@@ -44,6 +45,7 @@ export abstract class BaseDataAccessory<
     setValue,
     setValueDebounceTime = 0,
     trackSetValue = true,
+    errorToHome = false,
     name,
     requestUpdate,
     serviceSubType,
@@ -64,6 +66,12 @@ export abstract class BaseDataAccessory<
      * characteristic that shows Ring's value itself once a request is done.
      */
     trackSetValue?: boolean
+    /**
+     * HomeKit waits for setValue and shows an error ("No Response") if it fails. For commands that
+     * give up within RING_COMMAND_TIMEOUT_MS (unlock, lock), below HomeKit's own limit. Otherwise
+     * HomeKit gets its answer at once, and a failure only shows Ring's value again.
+     */
+    errorToHome?: boolean
     requestUpdate?: () => unknown
   }) {
     const service = this.getService(serviceType, name, serviceSubType),
@@ -177,9 +185,30 @@ export abstract class BaseDataAccessory<
             onValue.next(newValue)
           }
           // HAP checked the value against the characteristic's format, as above
-          Promise.resolve()
-            .then(() => setValue(newValue as V))
-            .catch((e: unknown) => setValueFailed(requestId, e))
+          const sent = Promise.resolve().then(() => setValue(newValue as V))
+          if (errorToHome) {
+            sent.then(
+              () => callback(),
+              (e: unknown) => {
+                setValueFailed(requestId, e)
+                callback(new hap.HapStatusError(hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE))
+                // HAP keeps that error as the characteristic's status until a value is pushed, and
+                // Ring's value hasn't changed: push it, so the Home app shows the state again
+                // rather than "No Response" from now on
+                setImmediate(() => {
+                  if (requestId !== setRequestId) return
+                  try {
+                    const value = getValue(device.data)
+                    if (value !== undefined) characteristic.updateValue(value)
+                  } catch (err) {
+                    logError(err)
+                  }
+                })
+              },
+            )
+            return
+          }
+          sent.catch((e: unknown) => setValueFailed(requestId, e))
           callback()
         },
       )

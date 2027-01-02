@@ -1,7 +1,7 @@
 import type { PlatformAccessory } from 'homebridge'
 import type { Observable } from 'rxjs'
 import { combineLatest } from 'rxjs'
-import { distinctUntilChanged, map, switchMap } from 'rxjs/operators'
+import { distinctUntilChanged, filter, map, switchMap } from 'rxjs/operators'
 
 import type { RingDevice, ThermostatMode } from 'ring-client-api'
 import { RingDeviceType } from 'ring-client-api'
@@ -161,17 +161,17 @@ export class Thermostat extends BaseDeviceAccessory {
       characteristicType: Characteristic.CurrentTemperature,
       serviceType: Service.Thermostat,
       onValue: this.onTemperature.pipe(
-        map((temperature) => {
-          if (!temperature) {
-            logError(
-              `Could not determine 'CurrentTemperature' for ${this.device.name} given temperature: ${temperature}. Returning 22 degrees celsius as a fallback.`,
-            )
-            return 22
+        // No reading: the Home app keeps the last one, rather than a made-up 22 °C. 0 °C is a reading.
+        filter((temperature) => {
+          const known = temperature !== undefined && temperature !== null && Number.isFinite(Number(temperature))
+          if (!known) {
+            logError(`Could not determine 'CurrentTemperature' for ${this.device.name} given temperature: ${temperature}. Keeping the last one.`)
           }
-          // Documentation: https://developers.homebridge.io/#/characteristic/CurrentTemperature
-          // 'Characteristic.CurrentTemperature' supports 0.1 increments
-          return Number(Number(temperature).toFixed(1))
+          return known
         }),
+        // Documentation: https://developers.homebridge.io/#/characteristic/CurrentTemperature
+        // 'Characteristic.CurrentTemperature' supports 0.1 increments
+        map((temperature) => Number(Number(temperature).toFixed(1))),
       ),
     })
 

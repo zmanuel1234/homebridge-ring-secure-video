@@ -1,11 +1,14 @@
 import type { Location, LocationMode } from 'ring-client-api'
-import { distinctUntilChanged, timeout } from 'rxjs/operators'
+import { distinctUntilChanged, take, timeout } from 'rxjs/operators'
 import { hap } from './hap.js'
 import type { RingPlatformConfig } from './config.js'
 import { logError, logInfo } from 'ring-client-api/util'
 import { BaseAccessory } from './base-accessory.js'
 import { logRejection } from './log-rejection.js'
 import { toError } from './errors.js'
+import type { RingRestClient } from 'ring-client-api/rest-client'
+import { appApi } from 'ring-client-api/rest-client'
+import { sendRestCommand } from './ring-command.js'
 import { firstValueFrom, of } from 'rxjs'
 import type {
   PlatformAccessory,
@@ -48,6 +51,42 @@ export class LocationModeSwitch extends BaseAccessory<Location> {
   public readonly accessory
   public readonly config
 
+  private modePoll?: ReturnType<typeof setInterval>
+  private readingMode = false
+
+  /**
+   * Asks Ring for the mode (the answer arrives on onLocationMode); a failure is logged. One read
+   * at a time: during an outage ring-client-api keeps retrying a read until the internet returns.
+   */
+  private readMode() {
+    if (this.readingMode) return
+    this.readingMode = true
+    this.location
+      .getLocationMode()
+      .catch((e: unknown) => {
+        logError(`Failed to retrieve location mode for ${this.location.name}`)
+        logError(e)
+      })
+      .finally(() => {
+        this.readingMode = false
+      })
+  }
+
+  /**
+   * ring-client-api's setLocationMode, sent so that it gives up (sendRestCommand): the library's
+   * own request is retried without a limit, and would change the mode when the internet returns.
+   */
+  private async setLocationMode(mode: LocationMode) {
+    const { restClient } = this.location as unknown as { restClient: RingRestClient },
+      response = await sendRestCommand<{ mode: LocationMode }>(
+        restClient,
+        { method: 'POST', url: appApi(`mode/location/${this.location.id}`), json: { mode } },
+        `Setting ${this.location.name} Mode to ${mode}`,
+      )
+    if (response?.mode) this.location.onLocationMode.next(response.mode)
+    return response
+  }
+
   constructor(
     location: Location,
     accessory: PlatformAccessory,
@@ -58,6 +97,15 @@ export class LocationModeSwitch extends BaseAccessory<Location> {
     this.accessory = accessory
     this.config = config
     this.device = location // for use in BaseAccessory
+
+    // Polled here rather than by ring-client-api, whose polling doesn't catch a failed read (an
+    // unhandled rejection can stop Homebridge). One read at a time: during an outage ring-client-api
+    // keeps retrying a read until the internet returns.
+    const pollingSeconds = config.locationModePollingSeconds
+    if (pollingSeconds) {
+      this.modePoll = setInterval(() => this.readMode(), pollingSeconds * 1000)
+      this.modePoll.unref?.()
+    }
 
     const {
         Characteristic,
@@ -71,8 +119,16 @@ export class LocationModeSwitch extends BaseAccessory<Location> {
       targetState = service.getCharacteristic(
         Characteristic.SecuritySystemTargetState,
       ),
-      getCurrentMode = () => {
-        return firstValueFrom(location.onLocationMode)
+      // Time-limited: with no mode known yet (Ring unreachable at startup), a change from HomeKit
+      // isn't held back until Ring answers, possibly hours later, and then sent
+      getCurrentMode = async () => {
+        try {
+          return await firstValueFrom(
+            location.onLocationMode.pipe(timeout({ first: LOCATION_MODE_READ_TIMEOUT_MS })),
+          )
+        } catch {
+          throw new Error(`Ring hasn't reported the ${location.name} mode, so the change was not sent`)
+        }
       },
       getCurrentState = async () => getStateFromMode(await getCurrentMode()),
       // For HomeKit's reads: Ring's mode, or "No Response" if Ring hasn't reported one yet
@@ -106,10 +162,7 @@ export class LocationModeSwitch extends BaseAccessory<Location> {
     currentState.on(
       CharacteristicEventTypes.GET,
       logRejection(`Reading the ${location.name} mode`, async (callback: CharacteristicGetCallback) => {
-        location.getLocationMode().catch((e) => {
-          logError('Failed to retrieve location mode for ' + location.name)
-          logError(e)
-        })
+        this.readMode()
         let state
         try {
           state = await readCurrentState()
@@ -179,13 +232,13 @@ export class LocationModeSwitch extends BaseAccessory<Location> {
 
           if (state === State.AWAY_ARM) {
             logInfo(`Setting ${this.location.name} Mode to away`)
-            await this.location.setLocationMode('away')
+            await this.setLocationMode('away')
           } else if (state === State.DISARM) {
             logInfo(`Setting ${this.location.name} Mode to disarmed`)
-            await this.location.setLocationMode('disarmed')
+            await this.setLocationMode('disarmed')
           } else {
             logInfo(`Setting ${this.location.name} Mode to home`)
-            await this.location.setLocationMode('home')
+            await this.setLocationMode('home')
           }
         } catch (e) {
           logError('Failed to set location mode for ' + location.name)
@@ -195,7 +248,14 @@ export class LocationModeSwitch extends BaseAccessory<Location> {
             return
           }
 
-          const current = await getCurrentState()
+          // Ring's last mode, without waiting for one: or (none known) the one HomeKit last showed
+          let current = currentState.value as number
+          location.onLocationMode
+            .pipe(take(1))
+            .subscribe((mode) => {
+              current = getStateFromMode(mode)
+            })
+            .unsubscribe()
           if (requestId === this.modeRequestId) {
             this.targetState = undefined
             this.modeRequestId++
