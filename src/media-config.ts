@@ -2,6 +2,8 @@ import type { RingPlatformConfig } from './config.js'
 
 export type MediaProfile = 'adaptive' | 'lowPower' | 'quality'
 
+export type CameraArchitecture = 'legacy' | 'modern'
+
 export type HksvVideoCodec =
   | 'auto'
   | 'copy'
@@ -40,6 +42,7 @@ export interface MediaRecordingConfigInput {
 
 export interface MediaConfigInput {
   profile?: MediaProfile
+  architecture?: CameraArchitecture
   recording?: MediaRecordingConfigInput
 }
 
@@ -61,6 +64,7 @@ export interface NormalizedMediaRecordingConfig {
 
 export interface NormalizedMediaConfig {
   profile: MediaProfile
+  architecture: CameraArchitecture
   recording: NormalizedMediaRecordingConfig
 }
 
@@ -75,7 +79,7 @@ const presets: readonly HksvVideoPreset[] = [
   'ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow',
   'slower', 'veryslow',
 ]
-const mediaKeys = new Set(['profile', 'recording'])
+const mediaKeys = new Set(['profile', 'architecture', 'recording'])
 const recordingKeys = new Set<keyof MediaRecordingConfigInput>([
   'codec',
   'bitrateKbps',
@@ -115,7 +119,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function getMediaInput(config: RingPlatformConfig) {
   const media = config.media as unknown
   if (media === undefined) {
-    return { profile: undefined, recording: {} as Record<string, unknown> }
+    return { profile: undefined, architecture: undefined, recording: {} as Record<string, unknown> }
   }
 
   if (!isRecord(media)) {
@@ -129,7 +133,7 @@ function getMediaInput(config: RingPlatformConfig) {
   }
 
   if (media.recording === undefined) {
-    return { profile: media.profile, recording: {} as Record<string, unknown> }
+    return { profile: media.profile, architecture: media.architecture, recording: {} as Record<string, unknown> }
   }
 
   if (!isRecord(media.recording)) {
@@ -142,7 +146,7 @@ function getMediaInput(config: RingPlatformConfig) {
     }
   }
 
-  return { profile: media.profile, recording: media.recording }
+  return { profile: media.profile, architecture: media.architecture, recording: media.recording }
 }
 
 function enumValue<T extends string>(
@@ -185,6 +189,7 @@ function optionalInteger(
 export function normalizeMediaConfig(config: RingPlatformConfig): NormalizedMediaConfig {
   const media = getMediaInput(config)
   const profile = enumValue(media.profile, 'media.profile', ['adaptive', 'lowPower', 'quality'], 'adaptive')
+  const architecture = enumValue(media.architecture, 'media.architecture', ['legacy', 'modern'], 'legacy')
   const input = media.recording
   const lowPower = profile === 'lowPower'
   const bitrateKbps = integer(input.bitrateKbps, 'media.recording.bitrateKbps', lowPower ? 1000 : profile === 'quality' ? 5000 : 3000, 256, 12000)
@@ -193,6 +198,7 @@ export function normalizeMediaConfig(config: RingPlatformConfig): NormalizedMedi
 
   return {
     profile,
+    architecture,
     recording: {
       codec: enumValue(input.codec, 'media.recording.codec', codecs, lowPower ? 'copy' : 'auto'),
       bitrateKbps,

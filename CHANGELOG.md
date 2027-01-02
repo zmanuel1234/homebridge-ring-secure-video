@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.2.0-beta.1 - 2026-12-28
+
+- Upgrade `engines.node` to `^22.20.0 || ^24.0.0 || ^26.0.0` and `devDependencies.homebridge` to `^2.6.0` (`@homebridge/hap-nodejs` `2.4.0`).
+- Add opt-in `media.architecture: "modern"` support for the HAP-NodeJS 2.4.0 `cameraCapabilities` (HKSV3) architecture with on-demand HEVC + Opus fMP4 streaming, library-managed WebRTC remote views, `onCameraProblem` logging, and automatic fallback to `legacy`. Default remains `legacy`.
+- Use a single `960x540@20fps` (`600/660 kbps`) tier for the `lowPower` profile in `modern` mode so CPU-constrained hosts without hardware HEVC encoding don't drop RTP packets running two software `libx265` transcodes simultaneously; `adaptive` and `quality` advertise 3 tiers (1080p30, 720p30, 360p15).
+- Extend FFmpeg capability probing (`src/ffmpeg-capabilities.ts` and `src/hksv-options.ts`) to filter `hevc_v4l2m2m` / `hevc_videotoolbox` and select `copy` (when Ring SDP negotiates HEVC) before hardware or `libx265` encoding, with `-pix_fmt yuv420p`, low-latency `libx265` flags, and a larger local UDP RTP receive buffer (`-buffer_size 2097152 -max_delay 500000`).
+- Protect all HAP-NodeJS 2.4+ modern camera, audio, buffer, key, certificate, and zone services in `BaseAccessory.pruneUnusedServices()` and mark the modern controller's `motionService` as in use so cameras are never pruned.
+- Await `loadSnapshot()` on cold-start snapshot requests in `modern` mode instead of immediately throwing `No Snapshot Cached`.
+- Scope in-flight `startModernTierDemand()` work (`acquire()`, `getSdp()`, `isUsingOpus`, `getFfmpegCapabilities()`, `createTranscoder()`) to a per-demand `AbortController` so dropped Ring calls settle immediately instead of waiting for HAP-NodeJS's 30-second timeout.
+- Log `warning`-level `onCameraProblem` events (`tier-stalled`, `tier-resumed`, `recording-timed-out`, etc.) via `logInfo` and `error`-level events via `logError`.
+- Add `Camera.replaceConfiguration()` using `accessory.replaceController()` (Homebridge 2.6.0+ / HAP-NodeJS 2.4.0+) for safe runtime reconfiguration without restarting.
+
 ## 2.1.2 - 2027-01-02
 
 No change to how the plugin works.

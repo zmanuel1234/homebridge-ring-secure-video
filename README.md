@@ -141,6 +141,19 @@ keeps the Ring call separate from each live-view and recording FFmpeg process. S
 `media.recording.maxDurationSeconds` to change its safety cap (default 180 seconds; HomeKit
 normally ends a recording itself when motion stops), or to `0` to disable it.
 
+### Camera architecture (`media.architecture`)
+
+With Homebridge 2.6.0+ and HAP-NodeJS 2.4.0+, the plugin supports both camera forms:
+
+- **`legacy` (default):** Traditional `CameraStreamingDelegate` / `CameraRecordingDelegate` (H.264 + Opus live view, H.264 + AAC-LC HKSV recording). Works on all iOS versions and low-power hosts.
+- **`modern` (experimental, opt-in):** Uses HAP-NodeJS 2.4.0's `cameraCapabilities` API (multi-tier on-demand HEVC + Opus fMP4 streaming, library-managed WebRTC remote views, library-managed mute/recording/upload, and `onCameraProblem` reporting). Requires Node.js `^22.20.0 || ^24.0.0 || ^26.0.0` and an iOS 27+ home hub.
+
+All modern tiers stay on demand (`keepRunning: false`, no continuous prebuffer) so Ring cloud calls are never held open around the clock. `adaptive` and `quality` advertise 3 tiers (1080p30, 720p30, 360p15); `lowPower` uses a single `960x540@20fps` tier to avoid overloading low-power CPUs without hardware HEVC encoding. When Ring's answered SDP negotiates HEVC (`H265`/`HEVC`), video is copied without re-encoding; otherwise FFmpeg transcodes using `hevc_v4l2m2m` (Linux with usable V4L2 encoder), `hevc_videotoolbox` (macOS), or `libx265` (CPU-intensive on small hosts like a Raspberry Pi).
+
+The plugin falls back to `legacy` automatically if HAP-NodeJS is older than 2.4.0, if `hideCameraMotionSensor` is enabled alongside HKSV (HAP-NodeJS requires a motion sensor for non-doorbell modern cameras that record), or if controller construction throws. Changing between `legacy` and `modern`, or toggling recording on/off, requires a Homebridge restart; other runtime option changes can use `accessory.replaceController()` via `Camera.replaceConfiguration()`.
+
+> Note: Modern mode startup, snapshots, live view, and motion detection have been tested on tvOS 27+ / iOS 27+ with H.264 Ring cameras (`libx265` software transcoding). End-to-end HKSV3 clip playback in Home, cellular/WebRTC remote viewing, two-way audio, native Ring HEVC passthrough (`video=copy`), and hardware HEVC encoders (`hevc_videotoolbox` / `hevc_v4l2m2m`) still need verification.
+
 ### Settings removed in 1.0.0
 
 The flat recording settings from earlier versions were removed in 1.0.0; `media` replaces each

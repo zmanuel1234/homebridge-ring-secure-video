@@ -18,6 +18,10 @@ import {
   throttleTime,
 } from 'rxjs/operators'
 import { CameraSource, isHksvEnabled } from './camera-source.js'
+import {
+  canReplaceCameraController,
+  getConfiguredCameraArchitecture,
+} from './modern-camera.js'
 import type { PlatformAccessory } from 'homebridge'
 import { TargetValueTimer } from './target-value-timer.js'
 import { logError, logInfo } from 'ring-client-api/util'
@@ -387,9 +391,10 @@ export class Camera extends BaseDataAccessory<RingCamera> {
 
   public readonly device
   public readonly accessory
-  public readonly config
+  public config
   public readonly motionDetected?: Observable<boolean>
   private readonly pushHealth?: PushHealthReporter
+  private modernLastMotion = false
 
   constructor(
     device: RingCamera,
@@ -403,8 +408,6 @@ export class Camera extends BaseDataAccessory<RingCamera> {
     this.accessory = accessory
     this.config = config
     this.pushHealth = pushHealth
-    this.cameraSource = new CameraSource(this.device, this.config)
-
     if (!hap.CameraController) {
       const error =
         'HAP CameraController not found.  Please make sure you are on homebridge version 1.0.0 or newer'
@@ -412,22 +415,27 @@ export class Camera extends BaseDataAccessory<RingCamera> {
       throw new Error(error)
     }
 
+    this.cameraSource = new CameraSource(this.device, this.config, accessory.UUID)
+
     const { Characteristic, Service } = hap,
       { ChargingState, StatusLowBattery } = Characteristic
 
     accessory.configureController(this.cameraSource.controller)
 
-    this.registerCharacteristic({
-      characteristicType: Characteristic.Mute,
-      serviceType: Service.Microphone,
-      getValue: () => false,
-    })
+    if (!this.cameraSource.isModern) {
+      // Modern HAP-NodeJS 2.4+ cameras own Microphone and Speaker mute handling.
+      this.registerCharacteristic({
+        characteristicType: Characteristic.Mute,
+        serviceType: Service.Microphone,
+        getValue: () => false,
+      })
 
-    this.registerCharacteristic({
-      characteristicType: Characteristic.Mute,
-      serviceType: Service.Speaker,
-      getValue: () => false,
-    })
+      this.registerCharacteristic({
+        characteristicType: Characteristic.Mute,
+        serviceType: Service.Speaker,
+        getValue: () => false,
+      })
+    }
 
     // One motion source, shared by the camera's motion sensor and the optional
     // notification sensor, so Ring's event history isn't polled twice.
@@ -460,19 +468,32 @@ export class Camera extends BaseDataAccessory<RingCamera> {
             getMotionWatchdogMs(config),
           )
           : this.motionDetected
-      this.registerObservableCharacteristic({
-        characteristicType: Characteristic.MotionDetected,
-        serviceType: Service.MotionSensor,
-        onValue: cameraMotion.pipe(
-          switchMap((motion) => {
-            if (!motion) {
-              return Promise.resolve(false)
-            }
+      const motionStream = cameraMotion.pipe(
+        switchMap((motion) => {
+          if (!motion) {
+            return Promise.resolve(false)
+          }
 
-            return this.loadSnapshotForEvent('Detected Motion', true)
-          }),
-        ),
-      })
+          return this.loadSnapshotForEvent('Detected Motion', true)
+        }),
+      )
+
+      if (this.cameraSource.isModern && this.cameraSource.controller.motionService) {
+        this.markServiceInUse(this.cameraSource.controller.motionService)
+        motionStream.subscribe({
+          next: (motion) => {
+            this.modernLastMotion = motion
+            this.cameraSource.updateMotionDetected(motion)
+          },
+          error: (error) => logError(error),
+        })
+      } else {
+        this.registerObservableCharacteristic({
+          characteristicType: Characteristic.MotionDetected,
+          serviceType: Service.MotionSensor,
+          onValue: motionStream,
+        })
+      }
     }
 
     if (device.isDoorbot) {
@@ -622,6 +643,68 @@ export class Camera extends BaseDataAccessory<RingCamera> {
         ),
       })
     }
+  }
+
+  /**
+   * Dynamically replaces the camera controller when runtime settings change, using
+   * HAP-NodeJS 2.4+ `accessory.replaceController()` when available.
+   *
+   * Form changes (`legacy` <-> `modern`) and toggling recording on/off are left to
+   * a restart as required by HAP-NodeJS. Returns `true` when the controller was swapped.
+   */
+  replaceConfiguration(nextConfig: RingPlatformConfig): boolean {
+    if (typeof this.accessory.replaceController !== 'function') {
+      logInfo(
+        `${this.device.name}: dynamic camera reconfiguration requires Homebridge 2.6.0+ (replaceController); restart Homebridge to apply changes`,
+      )
+      return false
+    }
+
+    const currentRecording = isHksvEnabled(this.config, this.device.operatingOnBattery)
+    const nextRecording = isHksvEnabled(nextConfig, this.device.operatingOnBattery)
+    const currentArchitecture = this.cameraSource.architecture
+    const nextRequestedArchitecture = getConfiguredCameraArchitecture(nextConfig)
+
+    if (
+      !canReplaceCameraController(
+        { architecture: currentArchitecture, recordingEnabled: currentRecording },
+        { architecture: nextRequestedArchitecture, recordingEnabled: nextRecording },
+      )
+    ) {
+      logInfo(
+        `${this.device.name}: camera form or recording mode changed; restart Homebridge to apply changes`,
+      )
+      return false
+    }
+
+    const previousSource = this.cameraSource
+    const replacementSource = new CameraSource(this.device, nextConfig, this.accessory.UUID)
+
+    if (replacementSource.architecture !== previousSource.architecture) {
+      replacementSource.shutdown()
+      logInfo(
+        `${this.device.name}: replacement camera controller fell back to ${replacementSource.architecture}; restart Homebridge to apply changes`,
+      )
+      return false
+    }
+
+    try {
+      this.accessory.replaceController(previousSource.controller, replacementSource.controller)
+    } catch (error) {
+      replacementSource.shutdown()
+      logError(`Failed to replace camera controller for ${this.device.name}`)
+      logError(error)
+      return false
+    }
+
+    this.cameraSource = replacementSource
+    this.config = nextConfig
+    if (replacementSource.isModern && this.modernLastMotion) {
+      replacementSource.updateMotionDetected(true)
+    }
+    previousSource.shutdown()
+    logInfo(`${this.device.name}: applied updated camera configuration without restart`)
+    return true
   }
 
   private getMotionDetectedObservable(): Observable<boolean> {

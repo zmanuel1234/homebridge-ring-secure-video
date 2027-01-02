@@ -32,6 +32,12 @@ export abstract class BaseAccessory<T extends { name: string }> {
   abstract readonly config: RingPlatformConfig
   private servicesInUse: Service[] = []
 
+  protected markServiceInUse(service?: Service) {
+    if (service && !this.servicesInUse.includes(service)) {
+      this.servicesInUse.push(service)
+    }
+  }
+
   initBase() {
     this.pruneUnusedServices()
   }
@@ -135,9 +141,22 @@ export abstract class BaseAccessory<T extends { name: string }> {
       hap.Service.CameraRecordingManagement?.UUID,
       hap.Service.CameraOperatingMode?.UUID,
       hap.Service.DataStreamTransportManagement?.UUID,
+      hap.Service.CameraCapabilities?.UUID,
+      hap.Service.CameraMultiTierRTPStreamManagement?.UUID,
+      hap.Service.CameraWebRTCStreamManagement?.UUID,
+      hap.Service.CameraGlobalOperatingMode?.UUID,
+      hap.Service.CameraSensorOperatingMode?.UUID,
+      hap.Service.CameraBufferManagement?.UUID,
+      hap.Service.CameraKeyManagement?.UUID,
+      hap.Service.CameraClientCertificateManagement?.UUID,
+      hap.Service.CameraMotionZones?.UUID,
+      hap.Service.CameraPrivacyZones?.UUID,
+      hap.Service.CameraAVCStreamManagement?.UUID,
+      hap.Service.Microphone?.UUID,
+      hap.Service.Speaker?.UUID,
     ].filter(Boolean)
 
-    this.accessory.services.forEach((service) => {
+    for (const service of [...this.accessory.services]) {
       if (
         !this.servicesInUse.includes(service) &&
         !safeServiceUUIDs.includes(service.UUID)
@@ -152,6 +171,6 @@ export abstract class BaseAccessory<T extends { name: string }> {
 
         this.accessory.removeService(service)
       }
-    })
+    }
   }
 }

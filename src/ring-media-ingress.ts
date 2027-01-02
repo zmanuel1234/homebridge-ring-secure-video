@@ -25,6 +25,7 @@ export type MediaIngressState =
 
 export interface MediaIngressLease {
   readonly session: StreamingSession
+  getSdp(signal?: AbortSignal): Promise<string | undefined>
   subscribeVideo(handler: (packet: RtpPacket) => void): Subscription
   createTranscoder(options: IngressTranscoderOptions): Promise<IngressTranscoder>
   release(): void
@@ -204,6 +205,11 @@ export class RingMediaIngress {
     this.idleGraceMs = idleGraceMs
   }
 
+  /** Returns the currently active Ring call session, if one is open and not ended. */
+  getActiveSession(): StreamingSession | undefined {
+    return this.active && !this.active.ended ? this.active.session : undefined
+  }
+
   async acquire(
     consumer: string,
     signal?: AbortSignal,
@@ -233,6 +239,7 @@ export class RingMediaIngress {
       let released = false
       return {
         session,
+        getSdp: (sdpSignal) => waitForSdp(session, sdpSignal),
         subscribeVideo: (handler) =>
           session.onVideoRtp.subscribe((packet) => {
             const copy = clonePacket(packet)
