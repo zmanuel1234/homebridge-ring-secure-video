@@ -4,6 +4,7 @@ import { hap } from './hap.js'
 import type { RingPlatformConfig } from './config.js'
 import type { PlatformAccessory } from 'homebridge'
 import { logInfo } from 'ring-client-api/util'
+import { waitForConnection } from './ring-command.js'
 
 export class Valve extends BaseDeviceAccessory {
   public readonly device
@@ -38,8 +39,10 @@ export class Valve extends BaseDeviceAccessory {
     return false
   }
 
-  setOnState(on: boolean) {
+  async setOnState(on: boolean) {
     logInfo(`Turning ${this.device.name} ${on ? 'On' : 'Off'}`)
+    // Sent now or not at all (see waitForConnection): not opening the water hours later
+    await waitForConnection(this.device.location, `Turning ${this.device.name} ${on ? 'on' : 'off'}`)
     if (on) {
       return this.device.sendCommand('valve.open')
     }

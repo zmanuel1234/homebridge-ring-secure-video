@@ -8,6 +8,9 @@ import { useLogger } from 'ring-client-api/util'
 import { setHap } from '../src/hap.js'
 import { Intercom } from '../src/intercom.js'
 import { PanicButtons } from '../src/panic-buttons.js'
+import { setCameraSiren } from '../src/camera.js'
+import { Valve } from '../src/valve.js'
+import type { RingCamera } from 'ring-client-api'
 import { SecurityPanel } from '../src/security-panel.js'
 import type { RingDevice } from 'ring-client-api'
 import {
@@ -255,4 +258,45 @@ test('a panic switch\'s disarm, and the siren, aren\'t sent while Ring isn\'t co
   await siren.handleSetRequest(true)
   await flush()
   assert.deepEqual(messages, ['siren on'])
+})
+
+test('a camera siren Ring doesn\'t get within a few seconds is never sounded later', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const unhandled = noUnhandledRejections(t)
+  const { sent, restClient } = pendingClient()
+  const updates: unknown[] = []
+  const camera = fake<RingCamera>({
+    name: 'Garage', hasSiren: true, restClient, data: { id: 5 },
+    doorbotUrl: (path: string) => `https://api.ring.com/clients_api/doorbots/5/${path}`,
+    updateData: (data: unknown) => updates.push(data),
+  })
+  const sounding = setCameraSiren(camera, true)
+  assert.match(sent[0].options.url, /doorbots\/5\/siren_on$/)
+  t.mock.timers.tick(RING_COMMAND_TIMEOUT_MS)
+  await assert.rejects(sounding, /Sounding the siren of Garage: Ring didn't answer within 7 s/)
+  assert.equal(sent[0].options.signal?.aborted, true, 'aborted, so it never sounds later')
+  assert.deepEqual(updates, [], 'not shown as sounding')
+  // answered in time: shown as sounding, as ring-client-api does
+  const ok = setCameraSiren(camera, true)
+  sent[1].answer({})
+  assert.equal(await ok, true)
+  assert.deepEqual(updates, [{ id: 5, siren_status: { seconds_remaining: 1 } }])
+  assert.deepEqual(unhandled, [])
+})
+
+test('a water valve command while Ring isn\'t connected is not sent, then or later', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  const onConnected = new BehaviorSubject(false)
+  const commands: string[] = []
+  const data = { zid: 'v1', name: 'Water Valve', deviceType: 'valve', valveState: 'closed' }
+  const valve = Object.create(Valve.prototype) as { device: unknown; setOnState(on: boolean): Promise<unknown> }
+  valve.device = { name: 'Water Valve', data, location: { onConnected }, sendCommand: async (c: string) => { commands.push(c) } }
+  const opening = valve.setOnState(true)
+  t.mock.timers.tick(RING_CONNECTION_WAIT_MS)
+  await assert.rejects(opening, /Turning Water Valve on: not connected to Ring for 5 s, so it was not sent/)
+  onConnected.next(true)
+  await flush()
+  assert.deepEqual(commands, [])
+  await valve.setOnState(false)
+  assert.deepEqual(commands, ['valve.close'], 'connected: sent at once')
 })

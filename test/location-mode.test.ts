@@ -262,6 +262,7 @@ test('a mode change while Ring hasn\'t reported the mode is not sent, then or la
   t.mock.timers.tick(LOCATION_MODE_READ_TIMEOUT_MS)
   await settle()
   assert.deepEqual(sent, [], 'not sent')
+  assert.notEqual(target.value, Target.AWAY_ARM, 'the target doesn\'t stay at the change that wasn\'t sent')
   modes.next('home') // Ring answers later
   await settle()
   assert.deepEqual(sent, [], 'and not sent when Ring answers')

@@ -21,6 +21,8 @@ import { CameraSource, isHksvEnabled } from './camera-source.js'
 import type { PlatformAccessory } from 'homebridge'
 import { TargetValueTimer } from './target-value-timer.js'
 import { logError, logInfo } from 'ring-client-api/util'
+import type { RingRestClient } from 'ring-client-api/rest-client'
+import { sendRestCommand } from './ring-command.js'
 import { combineLatest, defer, EMPTY, firstValueFrom, merge, of, timer } from 'rxjs'
 import type { Observable, Subscription } from 'rxjs'
 import type { PushHealthReporter } from './push-health.js'
@@ -363,6 +365,23 @@ export function getUsableSnapshotUuid(uuid?: string | null) {
   return cleanUuid && !/^[0-]+$/.test(cleanUuid) ? uuid! : undefined
 }
 
+/**
+ * ring-client-api's RingCamera.setSiren(), sent so that it gives up (sendRestCommand): the library's
+ * own request is retried without a limit, so a siren tapped during an internet outage would sound
+ * when the internet returns.
+ */
+export async function setCameraSiren(device: RingCamera, on: boolean) {
+  if (!device.hasSiren) return false
+  const { restClient } = device as unknown as { restClient: RingRestClient }
+  await sendRestCommand(
+    restClient,
+    { method: 'PUT', url: device.doorbotUrl('siren_' + (on ? 'on' : 'off')) },
+    `${on ? 'Sounding' : 'Silencing'} the siren of ${device.name}`,
+  )
+  device.updateData({ ...device.data, siren_status: { seconds_remaining: on ? 1 : 0 } })
+  return true
+}
+
 export class Camera extends BaseDataAccessory<RingCamera> {
   private cameraSource
 
@@ -529,7 +548,7 @@ export class Camera extends BaseDataAccessory<RingCamera> {
             data.siren_status && data.siren_status.seconds_remaining,
           )
         },
-        setValue: (value) => device.setSiren(value),
+        setValue: (value: boolean) => setCameraSiren(device, value),
         requestUpdate: () => device.requestUpdate(),
       })
     }

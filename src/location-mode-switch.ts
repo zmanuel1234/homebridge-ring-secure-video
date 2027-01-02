@@ -1,5 +1,5 @@
 import type { Location, LocationMode } from 'ring-client-api'
-import { distinctUntilChanged, timeout } from 'rxjs/operators'
+import { distinctUntilChanged, take, timeout } from 'rxjs/operators'
 import { hap } from './hap.js'
 import type { RingPlatformConfig } from './config.js'
 import { logError, logInfo } from 'ring-client-api/util'
@@ -248,13 +248,14 @@ export class LocationModeSwitch extends BaseAccessory<Location> {
             return
           }
 
-          // Ring's mode, or (none known) the one HomeKit last showed
-          let current: number
-          try {
-            current = await getCurrentState()
-          } catch {
-            current = currentState.value as number
-          }
+          // Ring's last mode, without waiting for one: or (none known) the one HomeKit last showed
+          let current = currentState.value as number
+          location.onLocationMode
+            .pipe(take(1))
+            .subscribe((mode) => {
+              current = getStateFromMode(mode)
+            })
+            .unsubscribe()
           if (requestId === this.modeRequestId) {
             this.targetState = undefined
             this.modeRequestId++
