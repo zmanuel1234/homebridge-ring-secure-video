@@ -103,7 +103,9 @@ export class SecurityPanel extends BaseDeviceAccessory {
         serviceType: Service.Switch,
         name: this.device.name + ' Siren',
         getValue: (data) => data.siren && data.siren.state === 'on',
-        setValue: (value) => {
+        setValue: async (value) => {
+          // Sent now or not at all (see waitForConnection)
+          await waitForConnection(this.device.location, `${value ? 'Sounding' : 'Silencing'} the siren of ${this.device.name}`)
           if (value) {
             return this.device.location.soundSiren()
           }

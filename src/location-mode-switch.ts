@@ -52,6 +52,25 @@ export class LocationModeSwitch extends BaseAccessory<Location> {
   public readonly config
 
   private modePoll?: ReturnType<typeof setInterval>
+  private readingMode = false
+
+  /**
+   * Asks Ring for the mode (the answer arrives on onLocationMode); a failure is logged. One read
+   * at a time: during an outage ring-client-api keeps retrying a read until the internet returns.
+   */
+  private readMode() {
+    if (this.readingMode) return
+    this.readingMode = true
+    this.location
+      .getLocationMode()
+      .catch((e: unknown) => {
+        logError(`Failed to retrieve location mode for ${this.location.name}`)
+        logError(e)
+      })
+      .finally(() => {
+        this.readingMode = false
+      })
+  }
 
   /**
    * ring-client-api's setLocationMode, sent so that it gives up (sendRestCommand): the library's
@@ -84,20 +103,7 @@ export class LocationModeSwitch extends BaseAccessory<Location> {
     // keeps retrying a read until the internet returns.
     const pollingSeconds = config.locationModePollingSeconds
     if (pollingSeconds) {
-      let reading = false
-      this.modePoll = setInterval(() => {
-        if (reading) return
-        reading = true
-        location
-          .getLocationMode()
-          .catch((e: unknown) => {
-            logError(`Failed to retrieve location mode for ${location.name}`)
-            logError(e)
-          })
-          .finally(() => {
-            reading = false
-          })
-      }, pollingSeconds * 1000)
+      this.modePoll = setInterval(() => this.readMode(), pollingSeconds * 1000)
       this.modePoll.unref?.()
     }
 
@@ -113,8 +119,16 @@ export class LocationModeSwitch extends BaseAccessory<Location> {
       targetState = service.getCharacteristic(
         Characteristic.SecuritySystemTargetState,
       ),
-      getCurrentMode = () => {
-        return firstValueFrom(location.onLocationMode)
+      // Time-limited: with no mode known yet (Ring unreachable at startup), a change from HomeKit
+      // isn't held back until Ring answers, possibly hours later, and then sent
+      getCurrentMode = async () => {
+        try {
+          return await firstValueFrom(
+            location.onLocationMode.pipe(timeout({ first: LOCATION_MODE_READ_TIMEOUT_MS })),
+          )
+        } catch {
+          throw new Error(`Ring hasn't reported the ${location.name} mode, so the change was not sent`)
+        }
       },
       getCurrentState = async () => getStateFromMode(await getCurrentMode()),
       // For HomeKit's reads: Ring's mode, or "No Response" if Ring hasn't reported one yet
@@ -148,10 +162,7 @@ export class LocationModeSwitch extends BaseAccessory<Location> {
     currentState.on(
       CharacteristicEventTypes.GET,
       logRejection(`Reading the ${location.name} mode`, async (callback: CharacteristicGetCallback) => {
-        location.getLocationMode().catch((e) => {
-          logError('Failed to retrieve location mode for ' + location.name)
-          logError(e)
-        })
+        this.readMode()
         let state
         try {
           state = await readCurrentState()
@@ -237,7 +248,13 @@ export class LocationModeSwitch extends BaseAccessory<Location> {
             return
           }
 
-          const current = await getCurrentState()
+          // Ring's mode, or (none known) the one HomeKit last showed
+          let current: number
+          try {
+            current = await getCurrentState()
+          } catch {
+            current = currentState.value as number
+          }
           if (requestId === this.modeRequestId) {
             this.targetState = undefined
             this.modeRequestId++

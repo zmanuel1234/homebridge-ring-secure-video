@@ -855,3 +855,14 @@ test('a failed check for location modes keeps the Mode accessory; only Ring sayi
   await fresh.platform.connectToApi()
   assert.deepEqual(fresh.calls.registered, [], 'not added without an answer either')
 })
+
+test('a check for location modes with no answer in time counts as no clear answer: setup goes on, the Mode accessory stays', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { LOCATION_MODES_CHECK_TIMEOUT_MS } = await import('../src/ring-platform.js')
+  const { platform, calls } = platformWith([modeLocation(() => new Promise(() => {}))], [cachedMode()])
+  const connecting = platform.connectToApi()
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve))
+  t.mock.timers.tick(LOCATION_MODES_CHECK_TIMEOUT_MS)
+  await connecting
+  assert.deepEqual(calls.unregistered, [], 'kept')
+})

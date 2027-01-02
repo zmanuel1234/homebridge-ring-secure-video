@@ -4,11 +4,11 @@
 
 Fixes from Homebridge's code review.
 
-- **Fixed: a door unlocked during an internet outage opened by itself when the internet returned.** ring-client-api retries a request without a limit, so an intercom unlock tapped during an outage was sent once the connection came back, and a lock from the Home app didn't cancel it. Lock and alarm commands waited for Ring's connection without a limit too. Now each gives up after a few seconds and is never sent later: the intercom and the lock show an error in the Home app ("No Response"), the alarm is logged and shows Ring's mode again, and a lock cancels an intercom unlock that hasn't reached Ring. Setting the Mode accessory gives up the same way.
-- **The Mode accessory is kept when Ring doesn't answer** whether the location has modes, instead of being removed with its room and automations. Only Ring saying the location has no modes removes it.
+- **Fixed: a door unlocked during an internet outage opened by itself when the internet returned.** ring-client-api retries a request without a limit, so an intercom unlock tapped during an outage was sent once the connection came back, and a lock from the Home app didn't cancel it. Lock and alarm commands waited for Ring's connection without a limit too. Now each gives up after a few seconds and is never sent later: the intercom and the lock show an error in the Home app ("No Response"), the alarm is logged and shows Ring's mode again, and a lock cancels an intercom unlock that hasn't reached Ring. The same goes for the panic buttons (a panic or its disarm), the siren switch, and changing the Mode accessory, which also isn't held back while Ring hasn't reported the mode yet.
+- **The Mode accessory is kept when Ring doesn't answer** whether the location has modes (an error, or no answer within 15 s, which no longer holds up the other accessories' setup), instead of being removed with its room and automations. Only Ring saying the location has no modes removes it.
 - **A failed read of the location mode can't stop Homebridge any more.** The plugin polls the mode itself now, and logs a failed read; ring-client-api's polling didn't catch it.
 - **An alarm mode Ring reports that the plugin doesn't know keeps the last state** (and is logged once), instead of showing the alarm as disarmed. **A thermostat with no temperature reading keeps its last one** instead of showing 22 °C, and 0 °C now shows as 0 °C (it was shown as 22 °C too).
-- ffmpeg-for-homebridge 2.2.3, with tar 8, in the lockfile: `npm audit` reports nothing.
+- ffmpeg-for-homebridge 2.2.3, with tar 8, in the lockfile: `npm audit --omit=dev` reports nothing (it's what Homebridge installs since 30 December).
 
 ## 2.1.0 - 2026-12-20
 

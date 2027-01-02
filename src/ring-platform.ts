@@ -116,6 +116,9 @@ const ignoreHiddenDeviceTypes: string[] = [
   RingDeviceType.PanicButton,
 ]
 
+/** How long the startup check for location modes may take; no answer counts as no clear answer. */
+export const LOCATION_MODES_CHECK_TIMEOUT_MS = 15_000
+
 export const platformName = 'Ring Secure Video'
 export const pluginName = 'homebridge-ring-secure-video'
 
@@ -1140,8 +1143,19 @@ export class RingPlatform implements DynamicPlatformPlugin {
         const modeId = location.id + 'mode' + accessoryIdSuffix
         let hasModes = false
         if (config.locationModePollingSeconds) {
+          let modesTimer: ReturnType<typeof setTimeout> | undefined
           try {
-            hasModes = await location.supportsLocationModeSwitching()
+            // Time-limited: ring-client-api keeps retrying without an answer (during an outage, or
+            // some Ring errors), which would hold up every accessory's setup
+            hasModes = await Promise.race([
+              location.supportsLocationModeSwitching(),
+              new Promise<never>((_, reject) => {
+                modesTimer = setTimeout(
+                  () => reject(new Error(`no answer within ${LOCATION_MODES_CHECK_TIMEOUT_MS / 1000} s`)),
+                  LOCATION_MODES_CHECK_TIMEOUT_MS,
+                )
+              }),
+            ])
           } catch (e) {
             // No clear answer from Ring: a Mode accessory already in HomeKit stays (with its room
             // and automations) instead of being removed as stale. Only Ring saying the location
@@ -1152,6 +1166,8 @@ export class RingPlatform implements DynamicPlatformPlugin {
                 hasModes ? ', so its Mode accessory stays as it is' : ''
               }: ${e instanceof Error ? e.message : String(e)}`,
             )
+          } finally {
+            clearTimeout(modesTimer)
           }
         }
         if (hasModes) {

@@ -193,7 +193,7 @@ test('a failed send of the newest lock command clears its pending target', async
 // Homebridge's code review (homebridge/plugins#1367): during an internet outage ring-client-api would
 // wait for its connection without a limit and send the command, opening the lock, when it returns.
 test('a lock command while Ring isn\'t connected gives up after a few seconds and is never sent later', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
   const { RING_CONNECTION_WAIT_MS } = await import('../src/ring-command.js')
   const { read, service, commands, connected } = await lockAccessory('locked')
   connected.next(false)

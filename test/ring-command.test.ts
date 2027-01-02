@@ -7,6 +7,9 @@ import type { RingRestClient } from 'ring-client-api/rest-client'
 import { useLogger } from 'ring-client-api/util'
 import { setHap } from '../src/hap.js'
 import { Intercom } from '../src/intercom.js'
+import { PanicButtons } from '../src/panic-buttons.js'
+import { SecurityPanel } from '../src/security-panel.js'
+import type { RingDevice } from 'ring-client-api'
 import {
   RING_COMMAND_TIMEOUT_MS,
   RING_CONNECTION_WAIT_MS,
@@ -162,9 +165,23 @@ test('a lock from Home cancels an intercom unlock that hasn\'t reached Ring', as
   await flush()
   await target.handleSetRequest(Target.SECURED)
   assert.equal(sent[0].options.signal?.aborted, true, 'cancelled before Ring got it')
-  await assert.rejects(unlocking)
+  await unlocking // ends quietly: the lock says what's wanted
   await flush()
   assert.equal(current.value, Current.SECURED)
+})
+
+test('a second intercom unlock replaces one still on its way', async (t) => {
+  const { sent, target, current, Target, Current } = intercom(t)
+  const first = target.handleSetRequest(Target.UNSECURED)
+  await flush()
+  const second = target.handleSetRequest(Target.UNSECURED)
+  await flush()
+  assert.equal(sent.length, 2)
+  assert.equal(sent[0].options.signal?.aborted, true, 'the first is cancelled')
+  assert.equal(sent[1].options.signal?.aborted, false)
+  sent[1].answer({ result: { code: 0 } })
+  await Promise.all([first, second])
+  assert.equal(current.value, Current.UNSECURED)
 })
 
 test('an intercom unlock Ring answers in time unlocks, as before', async (t) => {
@@ -176,4 +193,66 @@ test('an intercom unlock Ring answers in time unlocks, as before', async (t) => 
   assert.equal(current.value, Current.UNSECURED)
   t.mock.timers.tick(5000)
   assert.equal(current.value, Current.SECURED, 'locked again after 5 s')
+})
+
+/** The alarm's panic switches and siren, with a location that records what is sent. */
+function alarmAccessories(t: TestContext) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  const { sent, restClient } = pendingClient()
+  const onConnected = new BehaviorSubject(false)
+  const messages: string[] = []
+  const location = {
+    id: 'loc-1',
+    name: 'Home',
+    onConnected,
+    restClient,
+    assets: [{ kind: 'base_station_v1', uuid: 'hub-1' }],
+    setAlarmMode: async (mode: string) => { messages.push(`mode ${mode}`) },
+    soundSiren: async () => { messages.push('siren on') },
+    silenceSiren: async () => { messages.push('siren off') },
+  }
+  const data = { zid: 'zid-alarm', name: 'Alarm', mode: 'all', deviceType: 'security-panel', siren: { state: 'off' } }
+  const device = fake<RingDevice>({
+    zid: 'zid-alarm', id: 'zid-alarm', name: 'Alarm', deviceType: 'security-panel', location,
+    onData: new BehaviorSubject(data), get data() { return data },
+  })
+  const panicHap = new hapNodejs.Accessory('Panic', hapNodejs.uuid.generate(`panic-${Math.random()}`))
+  new PanicButtons(device, platformAccessory(panicHap), config({ disableLogs: true }))
+  const panelHap = new hapNodejs.Accessory('Alarm', hapNodejs.uuid.generate(`alarm-${Math.random()}`))
+  new SecurityPanel(device, platformAccessory(panelHap), config({ disableLogs: true }))
+  const on = (hap: hapNodejs.Accessory, subtype?: string) =>
+    (subtype ? hap.getServiceById(hapNodejs.Service.Switch, subtype) : hap.getService(hapNodejs.Service.Switch))!
+      .getCharacteristic(hapNodejs.Characteristic.On)
+  return { sent, messages, onConnected, burglar: on(panicHap, 'Burglar'), fire: on(panicHap, 'Fire'), siren: on(panelHap) }
+}
+
+test('a panic Ring doesn\'t get within a few seconds is never sent later', async (t) => {
+  const unhandled = noUnhandledRejections(t)
+  const { sent, burglar } = alarmAccessories(t)
+  await burglar.handleSetRequest(true)
+  await flush()
+  assert.equal(sent.length, 1)
+  assert.match(sent[0].options.url, /rs\/monitoring\/accounts\/loc-1\/assets\/hub-1\/userAlarm$/)
+  assert.equal((sent[0].options.json as { signalType: string }).signalType, 'user-verified-burglar-xa')
+  t.mock.timers.tick(RING_COMMAND_TIMEOUT_MS)
+  await flush()
+  assert.equal(sent[0].options.signal?.aborted, true, 'aborted, so Ring\'s monitoring never gets it late')
+  assert.deepEqual(unhandled, [])
+})
+
+test('a panic switch\'s disarm, and the siren, aren\'t sent while Ring isn\'t connected, then or later', async (t) => {
+  const { messages, onConnected, fire, siren } = alarmAccessories(t)
+  await fire.handleSetRequest(false)
+  await siren.handleSetRequest(true)
+  await flush()
+  t.mock.timers.tick(RING_CONNECTION_WAIT_MS)
+  await flush()
+  assert.deepEqual(messages, [], 'nothing sent while Ring is unreachable')
+  onConnected.next(true)
+  await flush()
+  assert.deepEqual(messages, [], 'nor when the internet returns')
+  // connected: sent at once, as before
+  await siren.handleSetRequest(true)
+  await flush()
+  assert.deepEqual(messages, ['siren on'])
 })

@@ -245,3 +245,25 @@ test('a mode change Ring doesn\'t answer gives up after a few seconds: never sen
   assert.equal(target.value, Target.DISARM, 'back to the mode Ring reports')
   assert.deepEqual(unhandled, [])
 })
+
+test('a mode change while Ring hasn\'t reported the mode is not sent, then or later, and the target goes back', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  const { LOCATION_MODE_READ_TIMEOUT_MS } = await import('../src/location-mode-switch.js')
+  const { ReplaySubject } = await import('rxjs')
+  const sent: string[] = []
+  const { target, location, unhandled } = setup(t, async (mode) => {
+    sent.push(mode)
+    return { mode }
+  })
+  const modes = new ReplaySubject<string>(1) // no mode known (Ring unreachable at startup)
+  location.onLocationMode = modes
+  await write(target, Target.AWAY_ARM)
+  await settle()
+  t.mock.timers.tick(LOCATION_MODE_READ_TIMEOUT_MS)
+  await settle()
+  assert.deepEqual(sent, [], 'not sent')
+  modes.next('home') // Ring answers later
+  await settle()
+  assert.deepEqual(sent, [], 'and not sent when Ring answers')
+  assert.deepEqual(unhandled, [])
+})

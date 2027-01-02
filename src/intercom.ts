@@ -358,7 +358,9 @@ export class Intercom extends BaseDataAccessory<RingIntercom> {
       errorToHome: true,
       setValue: async (state: number) => {
         clearTimeout(this.unlockTimeout)
+        // cancels an unlock still on its way (it ends quietly below: this request says what's wanted)
         this.unlockRequest?.abort()
+        this.unlockRequest = undefined
 
         if (state === LockTargetState.UNSECURED) {
           logInfo(`Unlocking ${device.name}`)
@@ -371,6 +373,11 @@ export class Intercom extends BaseDataAccessory<RingIntercom> {
             markAsUnlocked()
           } catch (e) {
             // Not sent (no answer within a few seconds, or cancelled by a lock): the door stays shut
+            if (request.signal.aborted && this.unlockRequest !== request) {
+              // cancelled by a lock or a newer unlock, which already shows the state: not an error
+              logInfo(`Unlocking ${device.name} cancelled before it was sent`)
+              return
+            }
             if (this.unlockRequest === request) {
               this.unlocking = false
               syncLockState()

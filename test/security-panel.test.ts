@@ -529,7 +529,7 @@ test('after a change Ring never made, the target follows Ring again', async (t) 
 // Homebridge's code review (homebridge/plugins#1367): during an internet outage ring-client-api
 // would wait for its connection without a limit, and arm or disarm when the internet returns.
 test('an alarm change while Ring isn\'t connected is not sent, then or later: logged, and HomeKit gets Ring\'s mode back', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
   const { RING_CONNECTION_WAIT_MS } = await import('../src/ring-command.js')
   const { panel, device, commands, shown } = fakePanel('some')
   device.location!.onConnected.next(false)

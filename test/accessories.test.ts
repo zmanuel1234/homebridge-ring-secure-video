@@ -45,9 +45,15 @@ function build(Type: AccessoryType, data: Record<string, unknown>, settings: Par
   const onData = new BehaviorSubject<Record<string, unknown>>({ deviceType: 'test.device', tamperStatus: 'ok', batteryStatus: 'none', ...data })
   const sent: unknown[][] = []
   const location = {
+    id: 'loc-1',
     name: 'Home',
-    triggerBurglarAlarm: async () => sent.push(['location.triggerBurglarAlarm']),
-    triggerFireAlarm: async () => sent.push(['location.triggerFireAlarm']),
+    onConnected: new BehaviorSubject(true),
+    assets: [{ kind: 'base_station_v1', uuid: 'hub-1' }],
+    // panics are sent by the plugin itself (so they give up during an outage)
+    restClient: {
+      request: async (options: { url: string; json?: { signalType?: string } }) =>
+        sent.push(['panic', options.url.replace(/.*\/accounts\//, ''), options.json?.signalType]),
+    },
     setAlarmMode: async (mode: string) => sent.push(['location.setAlarmMode', mode]),
     setLightGroup: async (...a: unknown[]) => sent.push(['location.setLightGroup', ...a]),
   }
@@ -205,7 +211,11 @@ test('panic buttons: show a burglar or fire alarm, trigger one, and turn it off 
   await set(S.Switch, C.On, true, 'Burglar')
   await set(S.Switch, C.On, true, 'Fire')
   await set(S.Switch, C.On, false, 'Fire')
-  assert.deepEqual(sent, [['location.triggerBurglarAlarm'], ['location.triggerFireAlarm'], ['location.setAlarmMode', 'none']])
+  assert.deepEqual(sent, [
+    ['panic', 'loc-1/assets/hub-1/userAlarm', 'user-verified-burglar-xa'],
+    ['panic', 'loc-1/assets/hub-1/userAlarm', 'user-verified-fire-xa'],
+    ['location.setAlarmMode', 'none'],
+  ])
 })
 
 test('outlet: on/off and in-use follow Ring; switching sends setInfo', async () => {
