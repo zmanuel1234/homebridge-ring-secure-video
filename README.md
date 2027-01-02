@@ -6,6 +6,7 @@
 
 [![npm](https://img.shields.io/npm/v/homebridge-ring-secure-video)](https://www.npmjs.com/package/homebridge-ring-secure-video)
 [![npm downloads](https://img.shields.io/npm/dt/homebridge-ring-secure-video)](https://www.npmjs.com/package/homebridge-ring-secure-video)
+[![certified-by-homebridge](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/homebridge/plugins/latest/assets/badges/homebridge-ring-secure-video.json&style=flat&logo=homebridge&logoColor=white)](https://github.com/homebridge/plugins/wiki/Certified-by-Homebridge)
 [![CI](https://github.com/zmanuel1234/homebridge-ring-secure-video/actions/workflows/ci.yml/badge.svg)](https://github.com/zmanuel1234/homebridge-ring-secure-video/actions/workflows/ci.yml)
 [![license](https://img.shields.io/github/license/zmanuel1234/homebridge-ring-secure-video)](LICENSE)
 [![Sponsor](https://img.shields.io/badge/Sponsor-zmanuel1234-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/zmanuel1234)
