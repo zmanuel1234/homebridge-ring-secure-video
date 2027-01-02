@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.2 - 2027-01-02
+
+No change to how the plugin works.
+
+- README: the **Certified by Homebridge** badge, which shows the plugin's current status by itself.
+
 ## 2.1.1 - 2027-01-02
 
 Fixes from Homebridge's code review.
